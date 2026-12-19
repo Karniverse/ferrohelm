@@ -13,7 +13,9 @@ use serde::Serialize;
 use std::convert::Infallible;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use sysinfo::{Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
+#[cfg(not(unix))]
+use sysinfo::Disks;
+use sysinfo::{Components, CpuRefreshKind, MemoryRefreshKind, Networks, RefreshKind, System};
 use tokio::sync::mpsc;
 
 #[derive(Serialize)]
@@ -69,15 +71,121 @@ impl Drop for StreamGuard {
     }
 }
 
+#[cfg(unix)]
+fn unescape_mount_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            if let Ok(oct) = std::str::from_utf8(&bytes[i + 1..i + 4]) {
+                if let Ok(code) = u8::from_str_radix(oct, 8) {
+                    out.push(code as char);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+/// Lists real local Linux mounts by parsing `/proc/self/mounts` and **skipping**
+/// `autofs`, network, and virtual filesystems so `statvfs()` never blocks in `autofs_wait`.
+#[cfg(unix)]
+fn collect_disks_unix() -> Vec<DiskEntry> {
+    use std::ffi::CString;
+    let Ok(raw) = std::fs::read_to_string("/proc/self/mounts") else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(dev), Some(raw_mp), Some(fstype)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        let skip_fs = matches!(
+            fstype,
+            "autofs"
+                | "proc"
+                | "sysfs"
+                | "devtmpfs"
+                | "devpts"
+                | "cgroup"
+                | "cgroup2"
+                | "pstore"
+                | "bpf"
+                | "tracefs"
+                | "debugfs"
+                | "securityfs"
+                | "mqueue"
+                | "hugetlbfs"
+                | "configfs"
+                | "fusectl"
+                | "nsfs"
+                | "efivarfs"
+                | "ramfs"
+                | "rpc_pipefs"
+                | "nfs"
+                | "nfs4"
+                | "cifs"
+                | "smbfs"
+                | "sshfs"
+                | "fuse.gvfsd-fuse"
+                | "fuse.portal"
+                | "squashfs"
+                | "overlay"
+                | "binfmt_misc"
+                | "tmpfs"
+        );
+        if skip_fs {
+            continue;
+        }
+        let mp = unescape_mount_path(raw_mp);
+        if mp.starts_with("/proc/")
+            || mp.starts_with("/sys/")
+            || mp.starts_with("/run/credentials/")
+            || !seen.insert(mp.clone())
+        {
+            continue;
+        }
+        let Ok(c_mp) = CString::new(mp.as_str()) else {
+            continue;
+        };
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c_mp.as_ptr(), &mut stat) } != 0 {
+            continue;
+        }
+        let frsize = stat.f_frsize as u64;
+        let total = (stat.f_blocks as u64).saturating_mul(frsize);
+        let avail = (stat.f_bavail as u64).saturating_mul(frsize);
+        if total == 0 {
+            continue;
+        }
+        out.push(DiskEntry {
+            name: dev.to_string(),
+            mount_point: mp,
+            file_system: fstype.to_string(),
+            available_bytes: avail,
+            total_bytes: total,
+        });
+    }
+    out
+}
+
 fn collect(
     sys: &mut System,
-    disks: &mut Disks,
+    #[cfg(not(unix))] disks: &mut Disks,
     nets: &mut Networks,
     comps: &mut Components,
     prev_net: &mut Option<(u64, u64, Instant)>,
 ) -> VitalsPayload {
     sys.refresh_cpu_usage();
     sys.refresh_memory();
+    #[cfg(not(unix))]
     disks.refresh(true);
     nets.refresh(true);
     comps.refresh(true);
@@ -99,6 +207,9 @@ fn collect(
     *prev_net = Some((rx_tot, tx_tot, now_inst));
 
     let load = System::load_average();
+    #[cfg(unix)]
+    let disk_entries = collect_disks_unix();
+    #[cfg(not(unix))]
     let disk_entries = disks
         .iter()
         .map(|d| DiskEntry {
@@ -114,7 +225,7 @@ fn collect(
         .iter()
         .filter_map(|c| {
             c.temperature()
-                .filter(|t| t.is_finite())
+                .filter(|t| t.is_finite() && *t > 0.0 && *t < 150.0)
                 .map(|t| (c.label().to_string(), t))
         })
         .collect();
@@ -154,13 +265,20 @@ impl futures_util::Stream for RxStream {
 async fn snapshot() -> Json<VitalsPayload> {
     let payload = tokio::task::spawn_blocking(|| {
         let mut sys = new_light_system();
+        #[cfg(not(unix))]
         let mut disks = Disks::new_with_refreshed_list();
         let mut nets = Networks::new_with_refreshed_list();
         let mut comps = Components::new_with_refreshed_list();
         let mut prev_net = None;
+        #[cfg(unix)]
+        let _ = collect(&mut sys, &mut nets, &mut comps, &mut prev_net);
+        #[cfg(not(unix))]
         let _ = collect(&mut sys, &mut disks, &mut nets, &mut comps, &mut prev_net);
         std::thread::sleep(Duration::from_millis(220));
-        collect(&mut sys, &mut disks, &mut nets, &mut comps, &mut prev_net)
+        #[cfg(unix)]
+        { collect(&mut sys, &mut nets, &mut comps, &mut prev_net) }
+        #[cfg(not(unix))]
+        { collect(&mut sys, &mut disks, &mut nets, &mut comps, &mut prev_net) }
     })
     .await
     .unwrap_or_else(|_| VitalsPayload {
@@ -193,12 +311,16 @@ async fn stream(State(state): State<AppState>) -> impl IntoResponse {
         let _ = tx.blocking_send(Ok(Event::default().comment("connected")));
 
         let mut sys = new_light_system();
+        #[cfg(not(unix))]
         let mut disks = Disks::new_with_refreshed_list();
         let mut nets = Networks::new_with_refreshed_list();
         let mut comps = Components::new_with_refreshed_list();
         let mut prev_net = None;
 
         // Prime CPU/network counters for meaningful first delta.
+        #[cfg(unix)]
+        let _ = collect(&mut sys, &mut nets, &mut comps, &mut prev_net);
+        #[cfg(not(unix))]
         let _ = collect(&mut sys, &mut disks, &mut nets, &mut comps, &mut prev_net);
         std::thread::sleep(Duration::from_millis(220));
 
@@ -206,6 +328,9 @@ async fn stream(State(state): State<AppState>) -> impl IntoResponse {
             if tx.is_closed() {
                 break;
             }
+            #[cfg(unix)]
+            let payload = collect(&mut sys, &mut nets, &mut comps, &mut prev_net);
+            #[cfg(not(unix))]
             let payload = collect(&mut sys, &mut disks, &mut nets, &mut comps, &mut prev_net);
             if let Ok(json) = serde_json::to_string(&payload) {
                 if tx.blocking_send(Ok(Event::default().data(json))).is_err() {

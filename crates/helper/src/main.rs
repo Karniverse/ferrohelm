@@ -103,14 +103,25 @@ fn systemd_unix_listener() -> std::io::Result<Option<UnixListener>> {
 }
 
 #[cfg(unix)]
+fn find_bin(name: &str) -> String {
+    for prefix in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+        let p = format!("{prefix}/{name}");
+        if std::path::Path::new(&p).is_file() {
+            return p;
+        }
+    }
+    name.to_string()
+}
+
+#[cfg(unix)]
 fn run_validator(v: ConfigValidator, path: &Path) -> Result<(), String> {
     let out = match v {
-        ConfigValidator::NginxTest => Command::new("nginx").arg("-t").output(),
-        ConfigValidator::CaddyValidate => Command::new("caddy")
+        ConfigValidator::NginxTest => Command::new(find_bin("nginx")).arg("-t").output(),
+        ConfigValidator::CaddyValidate => Command::new(find_bin("caddy"))
             .args(["validate", "--config"])
             .arg(path)
             .output(),
-        ConfigValidator::SambaTestparm => Command::new("testparm")
+        ConfigValidator::SambaTestparm => Command::new(find_bin("testparm"))
             .args(["-s"])
             .arg(path)
             .output(),
@@ -243,7 +254,7 @@ fn dispatch(op: HelperOp) -> Result<serde_json::Value, String> {
             validator,
         } => write_config_atomic(&path, &content, validator),
         HelperOp::FirewallList => {
-            if let Ok(out) = Command::new("nft").args(["list", "ruleset"]).output() {
+            if let Ok(out) = Command::new(find_bin("nft")).args(["list", "ruleset"]).output() {
                 if out.status.success() {
                     return Ok(json!({
                         "backend": "nftables",
@@ -251,7 +262,7 @@ fn dispatch(op: HelperOp) -> Result<serde_json::Value, String> {
                     }));
                 }
             }
-            if let Ok(out) = Command::new("ufw").args(["status", "verbose"]).output() {
+            if let Ok(out) = Command::new(find_bin("ufw")).args(["status", "verbose"]).output() {
                 if out.status.success() {
                     return Ok(json!({
                         "backend": "ufw",

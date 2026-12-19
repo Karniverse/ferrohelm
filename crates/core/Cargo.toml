@@ -49,3 +49,6 @@ rustls-pemfile = { version = "2.2", optional = true }
 hyper = { version = "1", default-features = false, features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"], optional = true }
 tower = { version = "0.5", default-features = false, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

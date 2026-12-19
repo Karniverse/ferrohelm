@@ -6,23 +6,55 @@ use std::io;
 use std::process::Command;
 
 #[cfg(unix)]
+fn find_bin(name: &str) -> String {
+    for prefix in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+        let p = format!("{prefix}/{name}");
+        if std::path::Path::new(&p).is_file() {
+            return p;
+        }
+    }
+    name.to_string()
+}
+
+#[cfg(unix)]
 fn firewall_status() -> Value {
-    let (backend, rules) = if let Ok(o) = Command::new("nft").args(["list", "ruleset"]).output() {
-        if o.status.success() {
-            ("nftables", String::from_utf8_lossy(&o.stdout).into_owned())
-        } else {
-            ("unavailable", String::from_utf8_lossy(&o.stderr).trim().to_string())
+    let nft_bin = find_bin("nft");
+    let ufw_bin = find_bin("ufw");
+    let ipt_bin = find_bin("iptables");
+
+    let mut errors = Vec::new();
+    let (backend, rules) = 'pick: {
+        for (label, bin, args) in [
+            ("nftables", nft_bin.as_str(), &["list", "ruleset"][..]),
+            ("ufw", ufw_bin.as_str(), &["status", "verbose"][..]),
+            ("iptables", ipt_bin.as_str(), &["-S"][..]),
+        ] {
+            match Command::new(bin).args(args).output() {
+                Ok(o) if o.status.success() => {
+                    break 'pick (label, String::from_utf8_lossy(&o.stdout).into_owned());
+                }
+                Ok(o) => {
+                    let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
+                    errors.push(format!("{bin}: {}", if msg.is_empty() { "permission denied or inactive".into() } else { msg }));
+                }
+                Err(_) => {}
+            }
         }
-    } else if let Ok(o) = Command::new("ufw").args(["status", "verbose"]).output() {
-        if o.status.success() {
-            ("ufw", String::from_utf8_lossy(&o.stdout).into_owned())
+        if !errors.is_empty() {
+            (
+                "requires-privilege",
+                format!(
+                    "Firewall tools detected, but reading rules requires root or ferrohelm-helper:\n{}",
+                    errors.join("\n")
+                ),
+            )
         } else {
-            ("unavailable", String::from_utf8_lossy(&o.stderr).trim().to_string())
+            ("unavailable", "No nft, ufw, or iptables binary found.".into())
         }
-    } else {
-        ("unavailable", "Neither nft nor ufw available (or requires privileged helper).".into())
     };
-    let fail2ban = Command::new("fail2ban-client")
+
+    let f2b_bin = find_bin("fail2ban-client");
+    let fail2ban = Command::new(f2b_bin)
         .arg("status")
         .output()
         .ok()

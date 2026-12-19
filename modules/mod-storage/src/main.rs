@@ -19,7 +19,21 @@ fn storage_overview() -> Value {
     let fstab = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
 
     let mounts = Command::new("df")
-        .args(["-B1", "-PT"])
+        .args([
+            "-B1",
+            "-PT",
+            "-l",
+            "-x",
+            "autofs",
+            "-x",
+            "fuse.gvfsd-fuse",
+            "-x",
+            "fuse.portal",
+            "-x",
+            "efivarfs",
+            "-x",
+            "squashfs",
+        ])
         .output()
         .ok()
         .filter(|o| o.status.success())
