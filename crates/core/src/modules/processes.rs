@@ -1,4 +1,5 @@
 //! Built-in process inspection and termination module.
+//! Caches a lightweight `System` instance so consecutive polls report real per-process CPU%.
 
 use crate::state::AppState;
 use axum::Json;
@@ -8,6 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Serialize;
+use std::sync::{Arc, Mutex, OnceLock};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Serialize)]
@@ -19,9 +21,17 @@ struct ProcessEntry {
     status: String,
 }
 
+fn proc_sys() -> Arc<Mutex<System>> {
+    static SYS: OnceLock<Arc<Mutex<System>>> = OnceLock::new();
+    SYS.get_or_init(|| Arc::new(Mutex::new(System::new()))).clone()
+}
+
 async fn list_processes() -> Response {
-    let res = tokio::task::spawn_blocking(|| {
-        let mut sys = System::new();
+    let sys_arc = proc_sys();
+    let res = tokio::task::spawn_blocking(move || {
+        let Ok(mut sys) = sys_arc.lock() else {
+            return Vec::new();
+        };
         sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -30,12 +40,15 @@ async fn list_processes() -> Response {
         let mut procs: Vec<ProcessEntry> = sys
             .processes()
             .iter()
-            .map(|(pid, p)| ProcessEntry {
-                pid: pid.as_u32(),
-                name: p.name().to_string_lossy().into_owned(),
-                cpu_percent: p.cpu_usage(),
-                memory_bytes: p.memory(),
-                status: format!("{:?}", p.status()),
+            .map(|(pid, p)| {
+                let cpu = p.cpu_usage();
+                ProcessEntry {
+                    pid: pid.as_u32(),
+                    name: p.name().to_string_lossy().into_owned(),
+                    cpu_percent: if cpu.is_finite() { cpu } else { 0.0 },
+                    memory_bytes: p.memory(),
+                    status: format!("{:?}", p.status()),
+                }
             })
             .collect();
         procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));

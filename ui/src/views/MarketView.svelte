@@ -17,7 +17,42 @@
   let shaInput = $state('');
   let sigInput = $state('');
   let bundleFile = $state(null);
+  let registryModules = $state([]);
+  let regBusy = $state(false);
   let busy = $state(false);
+
+  async function fetchRegistry() {
+    regBusy = true;
+    err = '';
+    msg = '';
+    try {
+      const data = await apiFetch('/api/market/registry');
+      registryModules = data.modules || [];
+      msg = `Fetched ${registryModules.length} compatible module(s) from registry.`;
+    } catch (ex) {
+      err = ex.message;
+    } finally {
+      regBusy = false;
+    }
+  }
+
+  async function installRemote(item) {
+    busy = true;
+    err = '';
+    msg = '';
+    try {
+      const res = await apiFetch('/api/market/install-remote', {
+        method: 'POST',
+        json: { url: item.url, sha256: item.sha256, signature: item.signature },
+      });
+      msg = `Verified & installed "${res.manifest.id}" v${res.manifest.version} from registry.`;
+      await load();
+    } catch (ex) {
+      err = ex.message;
+    } finally {
+      busy = false;
+    }
+  }
 
   async function load() {
     err = '';
@@ -222,6 +257,33 @@
       </div>
     {/if}
   </div>
+</div>
+
+<div class="card" style="margin-bottom: 14px;">
+  <div class="card-head">
+    <span class="card-label">Remote Module Registry (index.json)</span>
+    <button class="btn sm primary" onclick={fetchRegistry} disabled={regBusy}>
+      {regBusy ? 'Fetching…' : 'Fetch Registry'}
+    </button>
+  </div>
+  {#if !registryModules.length}
+    <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
+      Set an HTTPS <code class="mono">registry_url</code> in <strong>Settings</strong> and click <strong>Fetch Registry</strong> to browse and install signed modules for this host.
+    </p>
+  {:else}
+    <div class="grid grid-3">
+      {#each registryModules as item (item.id + item.version)}
+        <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong>{item.name}</strong>
+            <span class="badge mono">v{item.version}</span>
+          </div>
+          <p style="font-size:12px;color:var(--text-muted);margin:5px 0 8px;">{item.description}</p>
+          <button class="btn primary sm" disabled={busy} onclick={() => installRemote(item)}>Verify & Install</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <div class="card" style="margin-bottom: 14px;">

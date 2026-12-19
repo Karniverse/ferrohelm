@@ -1,16 +1,30 @@
 <script>
   import { onDestroy, onMount } from 'svelte';
-  import { fmtBytes, fmtRate, fmtUptime } from '../lib/api.js';
+  import { apiFetch, fmtBytes, fmtRate, fmtUptime } from '../lib/api.js';
 
-  let { onStatus = () => {} } = $props();
+  let { onStatus = () => {}, intervalMs = 1500 } = $props();
 
   let snap = $state(null);
   let err = $state('');
+  let transport = $state('connecting'); // 'sse' | 'poll' | 'connecting' | 'error'
   let cpuHist = $state([]);
   let rxHist = $state([]);
   let txHist = $state([]);
   const MAX_PTS = 40;
   let es;
+  let pollTimer;
+  let stallTimer;
+  let disposed = false;
+
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
+
+  function applySample(data) {
+    if (!data || typeof data !== 'object') return;
+    snap = data;
+    cpuHist = [...cpuHist.slice(-(MAX_PTS - 1)), num(data.cpu_usage_percent)];
+    rxHist = [...rxHist.slice(-(MAX_PTS - 1)), num(data.net_rx_bps)];
+    txHist = [...txHist.slice(-(MAX_PTS - 1)), num(data.net_tx_bps)];
+  }
 
   function sparkPath(values, maxVal = 100) {
     if (!values.length) return '';
@@ -20,7 +34,7 @@
     return values
       .map((v, i) => {
         const x = values.length === 1 ? w : (i / (MAX_PTS - 1)) * w;
-        const y = h - Math.min(Math.max(v / denom, 0), 1) * (h - 4) - 2;
+        const y = h - Math.min(Math.max(num(v) / denom, 0), 1) * (h - 4) - 2;
         return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(' ');
@@ -32,38 +46,106 @@
     return 'ok';
   }
 
-  onMount(() => {
+  function startPolling() {
+    if (disposed || pollTimer) return;
+    transport = 'poll';
+    onStatus('live');
+    err = '';
+    const ms = Math.max(500, num(intervalMs) || 1500);
+    const tick = async () => {
+      try {
+        const data = await apiFetch('/api/vitals/snapshot');
+        if (!disposed) {
+          applySample(data);
+          err = '';
+          onStatus('live');
+        }
+      } catch (e) {
+        if (!disposed) {
+          err = `Telemetry error: ${e.message}`;
+          onStatus('error');
+        }
+      }
+    };
+    tick();
+    pollTimer = setInterval(tick, ms);
+  }
+
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function startSse() {
+    if (disposed) return;
+    transport = 'connecting';
     onStatus('connecting');
+    let gotMsg = false;
     es = new EventSource('/api/vitals/stream', { withCredentials: true });
+
+    stallTimer = setTimeout(() => {
+      if (!gotMsg && !disposed) {
+        es?.close();
+        es = null;
+        startPolling();
+      }
+    }, 4000);
+
     es.onopen = () => {
-      err = '';
-      onStatus('live');
+      if (!disposed && !pollTimer) {
+        err = '';
+      }
     };
     es.onmessage = (ev) => {
+      if (disposed) return;
       try {
         const data = JSON.parse(ev.data);
-        snap = data;
-        cpuHist = [...cpuHist.slice(-(MAX_PTS - 1)), data.cpu_usage_percent || 0];
-        rxHist = [...rxHist.slice(-(MAX_PTS - 1)), data.net_rx_bps || 0];
-        txHist = [...txHist.slice(-(MAX_PTS - 1)), data.net_tx_bps || 0];
+        gotMsg = true;
+        clearTimeout(stallTimer);
+        stopPolling();
+        transport = 'sse';
+        err = '';
+        applySample(data);
         onStatus('live');
       } catch {
         // skip malformed event
       }
     };
     es.onerror = () => {
-      err = 'Telemetry stream interrupted — reconnecting…';
-      onStatus('error');
+      if (disposed) return;
+      clearTimeout(stallTimer);
+      es?.close();
+      es = null;
+      startPolling();
     };
+  }
+
+  onMount(async () => {
+    // Immediate snapshot so UI never waits blank on first paint.
+    try {
+      const initial = await apiFetch('/api/vitals/snapshot');
+      if (!disposed) {
+        applySample(initial);
+        onStatus('live');
+      }
+    } catch {
+      // let SSE / fallback report error
+    }
+    startSse();
   });
 
   onDestroy(() => {
+    disposed = true;
+    clearTimeout(stallTimer);
+    stopPolling();
     es?.close();
     onStatus('idle');
   });
 
-  const memPct = $derived(snap && snap.memory_total_bytes > 0 ? (snap.memory_used_bytes / snap.memory_total_bytes) * 100 : 0);
-  const swapPct = $derived(snap && snap.swap_total_bytes > 0 ? (snap.swap_used_bytes / snap.swap_total_bytes) * 100 : 0);
+  const memPct = $derived(snap && snap.memory_total_bytes > 0 ? (num(snap.memory_used_bytes) / num(snap.memory_total_bytes)) * 100 : 0);
+  const swapPct = $derived(snap && snap.swap_total_bytes > 0 ? (num(snap.swap_used_bytes) / num(snap.swap_total_bytes)) * 100 : 0);
   const netMax = $derived(Math.max(1024, ...rxHist, ...txHist));
 </script>
 
@@ -72,15 +154,21 @@
 {/if}
 
 {#if !snap}
-  <div class="empty mono">Waiting for telemetry stream (SSE pauses automatically when tab closes)…</div>
+  <div class="empty mono">Waiting for telemetry stream…</div>
 {:else}
+  <div style="display: flex; justify-content: flex-end; margin-bottom: 8px;">
+    <span class="badge ok mono">
+      {transport === 'sse' ? 'LIVE · SSE' : transport === 'poll' ? 'LIVE · POLL FALLBACK' : 'SYNCING'}
+    </span>
+  </div>
+
   <div class="grid grid-4" style="margin-bottom: 12px;">
     <div class="card">
       <div class="card-head">
         <span class="card-label">CPU</span>
         <span class="badge mono">{snap.core_usage?.length || 0} cores</span>
       </div>
-      <div class="metric-val">{snap.cpu_usage_percent.toFixed(1)}%</div>
+      <div class="metric-val">{num(snap.cpu_usage_percent).toFixed(1)}%</div>
       <svg viewBox="0 0 240 44" style="width: 100%; height: 40px; margin-top: 8px;" aria-label="CPU history">
         <path d={sparkPath(cpuHist, 100)} fill="none" stroke="var(--accent)" stroke-width="2" />
       </svg>
@@ -109,11 +197,11 @@
     <div class="card">
       <div class="card-head">
         <span class="card-label">Uptime</span>
-        <span class="badge mono">Load {snap.load_avg[0].toFixed(2)}</span>
+        <span class="badge mono">Load {num(snap.load_avg?.[0]).toFixed(2)}</span>
       </div>
       <div class="metric-val" style="font-size: 20px;">{fmtUptime(snap.uptime_secs)}</div>
       <div class="metric-sub mono">
-        {snap.load_avg.map((v) => v.toFixed(2)).join(' · ')}
+        {(snap.load_avg || [0, 0, 0]).map((v) => num(v).toFixed(2)).join(' · ')}
       </div>
     </div>
   </div>
@@ -145,10 +233,10 @@
           <div>
             <div style="display: flex; justify-content: space-between; font-size: 11px;" class="mono">
               <span style="color: var(--text-muted);">C{i}</span>
-              <span>{usage.toFixed(0)}%</span>
+              <span>{num(usage).toFixed(0)}%</span>
             </div>
             <div class="bar" style="margin-top: 4px; height: 5px;">
-              <span class={barTone(usage)} style={`width:${Math.min(usage, 100).toFixed(0)}%`}></span>
+              <span class={barTone(num(usage))} style={`width:${Math.min(num(usage), 100).toFixed(0)}%`}></span>
             </div>
           </div>
         {/each}
@@ -167,8 +255,8 @@
       {:else}
         <div style="display: flex; flex-direction: column; gap: 10px;">
           {#each snap.disks as d}
-            {@const used = Math.max(0, d.total_bytes - d.available_bytes)}
-            {@const pct = d.total_bytes > 0 ? (used / d.total_bytes) * 100 : 0}
+            {@const used = Math.max(0, num(d.total_bytes) - num(d.available_bytes))}
+            {@const pct = num(d.total_bytes) > 0 ? (used / num(d.total_bytes)) * 100 : 0}
             <div>
               <div style="display: flex; justify-content: space-between; gap: 8px; font-size: 12px;" class="mono">
                 <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{d.mount_point}</span>
@@ -197,8 +285,8 @@
           {#each snap.temperatures_c as [label, temp]}
             <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px;">
               <div style="font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title={label}>{label}</div>
-              <div class="mono" style={`font-size: 16px; font-weight: 600; color: ${temp >= 80 ? 'var(--err)' : temp >= 65 ? 'var(--warn)' : 'var(--ok)'};`}>
-                {temp.toFixed(1)} °C
+              <div class="mono" style={`font-size: 16px; font-weight: 600; color: ${num(temp) >= 80 ? 'var(--err)' : num(temp) >= 65 ? 'var(--warn)' : 'var(--ok)'};`}>
+                {num(temp).toFixed(1)} °C
               </div>
             </div>
           {/each}

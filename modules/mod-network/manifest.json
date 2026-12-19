@@ -1,0 +1,15 @@
+{
+  "id": "network",
+  "name": "Network",
+  "version": "0.1.0",
+  "description": "Inspect NICs, IP addresses, routes, DNS, and send Wake-on-LAN packets (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "net_outbound" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

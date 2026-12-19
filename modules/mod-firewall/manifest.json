@@ -1,0 +1,15 @@
+{
+  "id": "firewall",
+  "name": "Firewall",
+  "version": "0.1.0",
+  "description": "Inspect nftables / ufw / fail2ban (Linux) or Windows Firewall profiles & rules (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "sys_privileged" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

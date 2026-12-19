@@ -319,7 +319,7 @@
 
       <main class="content" class:flush={activeTab === 'terminal'}>
         {#if activeTab === 'vitals'}
-          <VitalsView onStatus={(s) => (sseStatus = s)} />
+          <VitalsView onStatus={(s) => (sseStatus = s)} intervalMs={sysMeta.vitals_interval_ms} />
         {:else if activeTab === 'processes'}
           <ProcessesView intervalMs={sysMeta.process_interval_ms} />
         {:else if activeTab === 'files'}

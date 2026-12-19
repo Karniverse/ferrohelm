@@ -19,7 +19,10 @@ struct LogQuery {
 fn read_os_logs(unit: Option<&str>, limit: usize) -> Option<(&'static str, Vec<LogEntry>)> {
     let mut cmd = Command::new("journalctl");
     cmd.args(["-o", "json", "--no-pager", "-n", &limit.to_string()]);
-    if let Some(u) = unit.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(u) = unit
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('-') && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@' | b':')))
+    {
         cmd.args(["-u", u]);
     }
     let out = cmd.output().ok()?;
@@ -47,11 +50,17 @@ fn read_os_logs(unit: Option<&str>, limit: usize) -> Option<(&'static str, Vec<L
             .and_then(|v| v.as_str())
             .unwrap_or("system")
             .to_string();
-        let message = val
-            .get("MESSAGE")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let message = match val.get("MESSAGE") {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Array(bytes)) => {
+                let raw: Vec<u8> = bytes
+                    .iter()
+                    .filter_map(|b| b.as_u64().map(|n| n as u8))
+                    .collect();
+                String::from_utf8_lossy(&raw).into_owned()
+            }
+            _ => String::new(),
+        };
         entries.push(LogEntry {
             timestamp_unix_ms: ts_us / 1000,
             unit: unit_name,

@@ -6,6 +6,9 @@ members = [
     "crates/helper",
     "crates/fh-sign",
     "modules/mod-services",
+    "modules/mod-storage",
+    "modules/mod-network",
+    "modules/mod-firewall",
 ]
 
 [workspace.package]

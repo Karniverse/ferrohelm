@@ -4,7 +4,7 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 
 > Built for low-RAM homelabs, single-board computers (`aarch64`), VPS nodes, and Windows servers—without Docker, Node runtimes, or heavy background daemons.
 
-**Status:** Phase 2B — External Module Engine, Signed Bundles & `mod-services` complete (verified end-to-end)
+**Status:** Phase 2 Complete (core + helper + registry fetcher + 4 external modules; terminal & Linux vitals fixes verified)
 
 ---
 
@@ -14,11 +14,12 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 |---|---|
 | **Linux `aarch64-unknown-linux-musl` static (CI measured)** | **1.6 MB** (includes embedded Svelte 5 + `xterm.js`) |
 | **Linux `x86_64-unknown-linux-musl` static (CI measured)** | **1.8 MB** (includes embedded Svelte 5 + `xterm.js`) |
-| **Windows `x86_64-pc-windows-msvc` core (`ferrohelm.exe`)** | **1.70 MB** (`1,739 KB`, incl. Ed25519 + module runner + UI) |
-| **External module (`ferrohelm-mod-services.exe`)** | **279.5 KB** (`142.2 KB` gzipped `.tar.gz` bundle w/ `ui.js`) |
+| **Windows `x86_64-pc-windows-msvc` core (`ferrohelm.exe`)** | **1.78 MB** (`1,826 KB`, incl. Ed25519 + runner + Settings + UI) |
+| **Linux privileged helper (`ferrohelm-helper`)** | **123 KB** (Windows stub; Linux `musl` built in CI) |
+| **External modules (`services` / `network` / `storage` / `firewall`)** | **265–280 KB** each (**135–142 KB** signed `.tar.gz` w/ `ui.js`) |
 | **Signing CLI (`fh-sign.exe`)** | **428.5 KB** |
 | **Windows idle / active WorkingSet (measured)** | **9.04 MB** idle · **10.68 MB** after install/spawn/stop |
-| **UI shell initial bundle (measured, gzipped)** | **32.9 KiB** JS + **2.4 KiB** CSS (`xterm` lazy-loads at 72.6 KiB) |
+| **UI shell initial bundle (measured, gzipped)** | **36.5 KiB** JS + **2.4 KiB** CSS (`xterm` lazy-loads at 72.6 KiB) |
 | **Linux idle RAM target** | **2–6 MB RSS** (**0 MB** w/ `systemd` `.socket`) |
 | **Unloaded downloadable module RAM** | **0 MB RSS** |
 
@@ -108,7 +109,9 @@ cargo build --release --target aarch64-unknown-linux-musl
 
 - [x] **Phase 0 — Architecture & Scaffold:** Finalize name (`FerroHelm`), workspace layout, `sdk` contract, manifest/capability schema, security model, and module catalog.
 - [x] **Phase 1 — Ultra-Light Core MVP:** `axum` + `rust-embed`, Svelte 5 shell (`30.3 KiB` gzipped), 7 default feature-flagged modules (`auth`, `vitals`, `processes`, `files`, `terminal`, `logs`, `market`), idle-exit watchdog, and `systemd` socket activation units (`deploy/systemd/`). *Measured: `1.43 MB` `ferrohelm.exe`, `9.04 MB` idle / `10.09 MB` active RSS on Windows.*
-- [x] **Phase 2B — Module Engine & `mod-services` Proof:** Private `stdin`/`stdout` RPC runner (spawn on demand, idle reaper → `0 MB`), pure-Rust `.tar.gz` SHA-256 + Ed25519 verifier, `fh-sign` CLI, dynamic `/m/<id>/ui.js` loader, trusted-key API, and `modules/mod-services` (`systemd` / Windows SCM). *Measured: `ferrohelm.exe` `1.70 MB`, `mod-services` `279.5 KB` (`142.2 KB` bundle).*
+- [x] **Phase 2B — Module Engine & `mod-services` Proof:** Private `stdin`/`stdout` RPC runner (spawn on demand, idle reaper → `0 MB`), pure-Rust `.tar.gz` SHA-256 + Ed25519 verifier, `fh-sign` CLI, dynamic `/m/<id>/ui.js` loader, trusted-key API, and `modules/mod-services` (`systemd` / Windows SCM).
+- [x] **Phase 2C — Linux Privileged Helper:** `crates/sdk/src/helper.rs` (`HelperOp` allowlist) + `crates/helper` (`ferrohelm-helper`, `LISTEN_FDS`, atomic `.tmp`/`.bak` writes + validator rollback) + hardened `deploy/systemd/ferrohelm-helper.{socket,service}`.
+- [x] **Phase 2D — Registry Fetcher & 3 More OS Modules:** Zero-bloat HTTPS `index.json` fetcher (`curl --proto =https`), `mod-storage`, `mod-network` (w/ pure-Rust Wake-on-LAN), and `mod-firewall` (`265–278 KB` each), all bundled in rolling `beta` & `v*` releases.
 - [ ] **Phase 3 — Server Stack Modules:** `web-proxy`, `containers` (Podman/Docker), `shares`, `users`, `packages`, `scheduler`, `backups`.
 - [ ] **Phase 4 — Observability & Multi-Node:** `metrics-history`, `alerts`, `databases`, `vms`, `tunnels`, and optional lightweight multi-node agent mode.
 

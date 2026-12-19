@@ -143,19 +143,21 @@ jobs:
           TAG="${{ needs.meta.outputs.tag }}"
           NAME="ferrohelm-${TAG}-${{ matrix.target }}"
           OUT="release/$NAME"
-          mkdir -p "$OUT/modules/mod-services"
+          mkdir -p "$OUT"
           cp "target/${{ matrix.target }}/release/ferrohelm" "$OUT/"
           cp "target/${{ matrix.target }}/release/ferrohelm-helper" "$OUT/"
           cp "target/${{ matrix.target }}/release/fh-sign" "$OUT/"
-          cp "target/${{ matrix.target }}/release/ferrohelm-mod-services" "$OUT/modules/mod-services/"
-          cp modules/mod-services/manifest.json modules/mod-services/ui.js "$OUT/modules/mod-services/"
+          for mod in services storage network firewall; do
+            mkdir -p "$OUT/modules/mod-$mod"
+            cp "target/${{ matrix.target }}/release/ferrohelm-mod-$mod" "$OUT/modules/mod-$mod/"
+            cp "modules/mod-$mod/manifest.json" "modules/mod-$mod/ui.js" "$OUT/modules/mod-$mod/"
+          done
           cp README.md LICENSE.md "$OUT/"
           cp -r deploy "$OUT/"
           tar -C release -czf "release/${NAME}.tar.gz" "$NAME"
           SIZE=$(du -h "$OUT/ferrohelm" | cut -f1)
           HELP_SIZE=$(du -h "$OUT/ferrohelm-helper" | cut -f1)
-          MOD_SIZE=$(du -h "$OUT/modules/mod-services/ferrohelm-mod-services" | cut -f1)
-          echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\`, mod-services \`$MOD_SIZE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\` (incl. 4 external modules)" >> "$GITHUB_STEP_SUMMARY"
       - name: Package zip (Windows)
         if: ${{ !matrix.use_zig }}
         shell: pwsh
@@ -163,16 +165,18 @@ jobs:
           $tag = "${{ needs.meta.outputs.tag }}"
           $name = "ferrohelm-$tag-${{ matrix.target }}"
           $out = "release/$name"
-          New-Item -ItemType Directory -Force -Path "$out/modules/mod-services" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$out" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/ferrohelm.exe" "$out/"
           Copy-Item "target/${{ matrix.target }}/release/fh-sign.exe" "$out/"
-          Copy-Item "target/${{ matrix.target }}/release/ferrohelm-mod-services.exe" "$out/modules/mod-services/"
-          Copy-Item modules/mod-services/manifest.json, modules/mod-services/ui.js "$out/modules/mod-services/"
+          foreach ($mod in @('services','storage','network','firewall')) {
+            New-Item -ItemType Directory -Force -Path "$out/modules/mod-$mod" | Out-Null
+            Copy-Item "target/${{ matrix.target }}/release/ferrohelm-mod-$mod.exe" "$out/modules/mod-$mod/"
+            Copy-Item "modules/mod-$mod/manifest.json", "modules/mod-$mod/ui.js" "$out/modules/mod-$mod/"
+          }
           Copy-Item README.md, LICENSE.md "$out/"
           Compress-Archive -Path "$out/*" -DestinationPath "release/$name.zip" -Force
           $mb = [math]::Round((Get-Item "$out/ferrohelm.exe").Length / 1MB, 2)
-          $modKb = [math]::Round((Get-Item "$out/modules/mod-services/ferrohelm-mod-services.exe").Length / 1KB, 1)
-          "### ${{ matrix.target }} — core ``$mb MB``, mod-services ``$modKb KB``" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "### ${{ matrix.target }} — core ``$mb MB`` (incl. 4 external modules)" | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ matrix.target }}

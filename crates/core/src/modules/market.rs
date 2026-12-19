@@ -8,9 +8,50 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
+use ferrohelm_sdk::verify::RegistryIndex;
 use serde::{Deserialize, Serialize};
+use std::process::Command;
 
 const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
+
+fn validate_https_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://")
+        || trimmed.len() > 1024
+        || trimmed.contains(['\r', '\n', '\0', ' '])
+    {
+        return Err("registry/bundle URL must be a valid https:// URL".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn fetch_https_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let clean = validate_https_url(url)?;
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--proto",
+        "=https",
+        "--max-time",
+        "20",
+        "--max-filesize",
+        &max_bytes.to_string(),
+        &clean,
+    ]);
+    let out = cmd
+        .output()
+        .map_err(|e| format!("curl unavailable for HTTPS fetch: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "download failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    if out.stdout.len() > max_bytes {
+        return Err("downloaded payload exceeds size limit".into());
+    }
+    Ok(out.stdout)
+}
 
 #[derive(Serialize)]
 struct BuiltinStatus {
@@ -227,9 +268,80 @@ pub async fn serve_module_ui(
     }
 }
 
+async fn fetch_registry(State(state): State<AppState>) -> Response {
+    let reg_url = state.settings_snapshot().registry_url;
+    if reg_url.trim().is_empty() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "Configure an HTTPS Registry URL in Settings first.",
+        );
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        let bytes = fetch_https_bytes(&reg_url, 1024 * 1024)?;
+        serde_json::from_slice::<RegistryIndex>(&bytes)
+            .map_err(|e| format!("invalid registry index.json: {e}"))
+    })
+    .await
+    .map_err(|e| format!("registry task failed: {e}"))
+    .and_then(|r| r);
+
+    match res {
+        Ok(idx) => {
+            let os = crate::modules::runner::current_os();
+            let arch = crate::modules::runner::current_arch();
+            let compatible: Vec<_> = idx
+                .modules
+                .into_iter()
+                .filter(|m| m.os == os && m.arch == arch)
+                .collect();
+            Json(serde_json::json!({
+                "schema_version": idx.schema_version,
+                "modules": compatible,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct RemoteInstallPayload {
+    url: String,
+    sha256: String,
+    signature: String,
+}
+
+async fn install_remote(
+    State(state): State<AppState>,
+    Json(body): Json<RemoteInstallPayload>,
+) -> Response {
+    let mgr = state.modules.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let bytes = fetch_https_bytes(&body.url, MAX_BUNDLE_BYTES)?;
+        mgr.install_bundle(&bytes, &body.sha256, &body.signature)
+    })
+    .await
+    .map_err(|e| format!("remote install task failed: {e}"))
+    .and_then(|r| r);
+
+    match res {
+        Ok(manifest) => {
+            state.record_audit(
+                "admin",
+                "market.install_remote",
+                format!("Installed {} v{} from registry", manifest.id, manifest.version),
+            );
+            Json(serde_json::json!({ "ok": true, "manifest": manifest })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/market", get(market_index))
+        .route("/market/registry", get(fetch_registry))
+        .route("/market/install-remote", post(install_remote))
         .route("/modules/installed", get(list_installed))
         .route(
             "/market/install",

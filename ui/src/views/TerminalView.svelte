@@ -1,14 +1,15 @@
 <script>
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
 
   let tabs = $state([]);
   let activeId = $state(null);
-  let termHost = $state(null);
+  let paneEls = $state({});
   let err = $state('');
   let xtermMod = null;
   let fitMod = null;
   let nextId = 1;
   let resizeObs = null;
+  let stageEl = $state(null);
 
   async function ensureXterm() {
     if (xtermMod) return;
@@ -21,6 +22,62 @@
     fitMod = fm;
   }
 
+  function safeFit(tab) {
+    try {
+      const el = paneEls[tab.id];
+      if (!el || el.clientWidth < 20 || el.clientHeight < 20) return false;
+      tab.fit.fit();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function sendResize(tab) {
+    if (tab.ws && tab.ws.readyState === WebSocket.OPEN && tab.term.cols >= 2 && tab.term.rows >= 2) {
+      tab.ws.send(JSON.stringify({ type: 'resize', cols: tab.term.cols, rows: tab.term.rows }));
+    }
+  }
+
+  function connectSocket(tab) {
+    if (tab.ws && tab.ws.readyState <= WebSocket.OPEN) {
+      tab.ws.close();
+    }
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const cols = Math.max(20, tab.term.cols || 80);
+    const rows = Math.max(5, tab.term.rows || 24);
+    const ws = new WebSocket(`${proto}://${location.host}/api/terminal/ws?cols=${cols}&rows=${rows}`);
+    ws.binaryType = 'arraybuffer';
+    tab.ws = ws;
+    tab.status = 'connecting';
+
+    ws.onopen = () => {
+      tab.status = 'connected';
+      safeFit(tab);
+      sendResize(tab);
+      tab.term.focus();
+    };
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        tab.term.write(new Uint8Array(ev.data));
+      } else {
+        tab.term.write(ev.data);
+      }
+    };
+    ws.onclose = (ev) => {
+      tab.status = 'closed';
+      if (!tab.disposed) {
+        tab.term.write(`\r\n\x1b[38;5;209m[session closed (${ev.code})]\x1b[0m\r\n`);
+      }
+    };
+    ws.onerror = () => {
+      tab.status = 'error';
+      if (!tab.disposed) {
+        tab.term.write('\r\n\x1b[31m[websocket error — check session or proxy WS headers]\x1b[0m\r\n');
+      }
+    };
+  }
+
   async function createTab() {
     err = '';
     try {
@@ -31,10 +88,6 @@
     }
 
     const id = nextId++;
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}/api/terminal/ws`);
-    ws.binaryType = 'arraybuffer';
-
     const term = new xtermMod.Terminal({
       cursorBlink: true,
       fontSize: 13,
@@ -49,85 +102,84 @@
     const fit = new fitMod.FitAddon();
     term.loadAddon(fit);
 
-    const tab = { id, label: `Shell ${id}`, ws, term, fit, mounted: false };
-    tabs = [...tabs, tab];
-    activeId = id;
+    const rawTab = {
+      id,
+      label: `Shell ${id}`,
+      ws: null,
+      term,
+      fit,
+      status: 'connecting',
+      disposed: false,
+    };
+
+    tabs = [...tabs, rawTab];
+    const tab = tabs.find((t) => t.id === id);
 
     term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'input', data }));
+      if (tab.ws && tab.ws.readyState === WebSocket.OPEN) {
+        tab.ws.send(JSON.stringify({ type: 'input', data }));
       }
     });
 
-    ws.onopen = () => {
+    activeId = id;
+    await tick();
+
+    // Open xterm into its persistent DOM container FIRST so DSR (\x1b[6n]) and input
+    // handlers are live before the WebSocket / ConPTY handshake begins!
+    const el = paneEls[id];
+    if (!el) {
+      err = 'Terminal mount container missing.';
+      return;
+    }
+    term.open(el);
+    await new Promise((r) => requestAnimationFrame(r));
+    safeFit(tab);
+    connectSocket(tab);
+  }
+
+  async function selectTab(id) {
+    activeId = id;
+    await tick();
+    const tab = tabs.find((t) => t.id === id);
+    if (tab) {
       requestAnimationFrame(() => {
-        fit.fit();
-        ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        safeFit(tab);
+        sendResize(tab);
+        tab.term.focus();
       });
-    };
-    ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        term.write(new Uint8Array(ev.data));
-      } else {
-        term.write(ev.data);
-      }
-    };
-    ws.onclose = () => {
-      term.write('\r\n\x1b[38;5;209m[session closed]\x1b[0m\r\n');
-    };
-    ws.onerror = () => {
-      term.write('\r\n\x1b[31m[websocket error]\x1b[0m\r\n');
-    };
+    }
   }
 
   function closeTab(id) {
     const t = tabs.find((x) => x.id === id);
     if (t) {
-      t.ws.close();
+      t.disposed = true;
+      t.ws?.close();
       t.term.dispose();
     }
+    delete paneEls[id];
     tabs = tabs.filter((x) => x.id !== id);
     if (activeId === id) {
       activeId = tabs.at(-1)?.id ?? null;
     }
   }
 
-  $effect(() => {
-    const host = termHost;
-    const id = activeId;
-    if (!host || !id) return;
-    host.innerHTML = '';
-    const tab = tabs.find((t) => t.id === id);
-    if (!tab) return;
-    tab.term.open(host);
-    tab.mounted = true;
-    requestAnimationFrame(() => {
-      tab.fit.fit();
-      if (tab.ws.readyState === WebSocket.OPEN) {
-        tab.ws.send(JSON.stringify({ type: 'resize', cols: tab.term.cols, rows: tab.term.rows }));
-      }
-      tab.term.focus();
-    });
-  });
-
   onMount(() => {
     createTab();
     resizeObs = new ResizeObserver(() => {
       const tab = tabs.find((t) => t.id === activeId);
-      if (tab?.mounted) {
-        tab.fit.fit();
-        if (tab.ws.readyState === WebSocket.OPEN) {
-          tab.ws.send(JSON.stringify({ type: 'resize', cols: tab.term.cols, rows: tab.term.rows }));
-        }
+      if (tab && safeFit(tab)) {
+        sendResize(tab);
       }
     });
-    if (termHost) resizeObs.observe(termHost);
+    if (stageEl) resizeObs.observe(stageEl);
   });
 
   onDestroy(() => {
     resizeObs?.disconnect();
     for (const t of tabs) {
-      t.ws.close();
+      t.disposed = true;
+      t.ws?.close();
       t.term.dispose();
     }
   });
@@ -139,17 +191,28 @@
       <button
         class="btn sm"
         class:primary={activeId === tab.id}
-        onclick={() => (activeId = tab.id)}
+        onclick={() => selectTab(tab.id)}
       >
+        <span class="dot" class:ok={tab.status === 'connected'} class:warn={tab.status === 'connecting'} class:err={tab.status === 'error'}></span>
         {tab.label}
       </button>
       <button class="btn ghost sm" onclick={() => closeTab(tab.id)} aria-label={`Close ${tab.label}`}>×</button>
     </div>
   {/each}
   <button class="btn sm" onclick={createTab} style="margin-left: 4px;">+ New Shell</button>
+  {#if activeId && tabs.find((t) => t.id === activeId)?.status !== 'connected'}
+    <button class="btn sm" onclick={() => { const t = tabs.find((x) => x.id === activeId); if (t) connectSocket(t); }}>Reconnect</button>
+  {/if}
   {#if err}
     <span style="color: var(--err); font-size: 12px; margin-left: auto;">{err}</span>
   {/if}
 </div>
 
-<div bind:this={termHost} style="flex: 1; background: #0a0c0f; padding: 6px; min-height: 0; overflow: hidden;"></div>
+<div bind:this={stageEl} style="flex: 1; background: #0a0c0f; padding: 6px; min-height: 0; position: relative; overflow: hidden;">
+  {#each tabs as tab (tab.id)}
+    <div
+      bind:this={paneEls[tab.id]}
+      style={`width: 100%; height: 100%; display: ${activeId === tab.id ? 'block' : 'none'};`}
+    ></div>
+  {/each}
+</div>
