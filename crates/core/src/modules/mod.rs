@@ -92,6 +92,7 @@ async fn track_activity(State(state): State<AppState>, req: Request, next: Next)
 }
 
 pub fn build_router(state: AppState) -> Router {
+    #[allow(unused_mut)]
     let mut protected = Router::new().route("/system/info", get(system_info));
 
     #[cfg(feature = "mod-vitals")]
@@ -128,6 +129,7 @@ pub fn build_router(state: AppState) -> Router {
             ));
     }
 
+    #[allow(unused_mut)]
     let mut api = Router::new()
         .route("/health", get(health))
         .merge(protected);

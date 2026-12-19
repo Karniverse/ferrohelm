@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ui:
+    name: Build Svelte 5 UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: ui
+      - run: npm run build
+        working-directory: ui
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+          retention-days: 3
+
+  checks:
+    name: Tests & Feature Checks
+    runs-on: ubuntu-latest
+    needs: ui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests
+        run: cargo test --workspace
+      - name: Check minimal build (--no-default-features)
+        run: cargo check --no-default-features
+      - name: Check TLS build (--features tls)
+        run: cargo check --features tls
+
+  build-matrix:
+    name: Release Build (${{ matrix.target }})
+    needs: ui
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            use_zig: true
+            bin: ferrohelm
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+            use_zig: true
+            bin: ferrohelm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            use_zig: false
+            bin: ferrohelm.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-dist
+          path: ui/dist
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install Zig
+        if: matrix.use_zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+      - name: Install cargo-zigbuild
+        if: matrix.use_zig
+        uses: taiki-e/install-action@cargo-zigbuild
+      - name: Build static Linux musl binary
+        if: matrix.use_zig
+        run: cargo zigbuild --release --target ${{ matrix.target }}
+      - name: Build native Windows binary
+        if: ${{ !matrix.use_zig }}
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Record binary size (Unix)
+        if: matrix.use_zig
+        run: |
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin }}"
+          SIZE=$(du -h "$BIN" | cut -f1)
+          echo "### ${{ matrix.target }} — \`$SIZE\`" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "$BIN"
+      - name: Record binary size (Windows)
+        if: ${{ !matrix.use_zig }}
+        shell: pwsh
+        run: |
+          $bin = Get-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}"
+          $mb = [math]::Round($bin.Length / 1MB, 2)
+          "### ${{ matrix.target }} — ``$mb MB``" | Add-Content $env:GITHUB_STEP_SUMMARY
+          $bin | Format-List Name, Length

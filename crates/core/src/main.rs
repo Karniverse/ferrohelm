@@ -6,6 +6,8 @@
 mod modules;
 mod state;
 mod static_ui;
+#[cfg(feature = "tls")]
+mod tls;
 
 use state::{AppState, Config, enabled_builtin_modules};
 use std::net::SocketAddr;
@@ -21,6 +23,10 @@ fn parse_args() -> Result<Option<Config>, String> {
     let mut file_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut idle_exit_secs: u64 = 0;
     let mut secure_cookie = false;
+    #[cfg(feature = "tls")]
+    let mut tls_cert: Option<PathBuf> = None;
+    #[cfg(feature = "tls")]
+    let mut tls_key: Option<PathBuf> = None;
 
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -35,6 +41,8 @@ fn parse_args() -> Result<Option<Config>, String> {
                      --file-root <path>    Root jail for Files module (default: current dir)\n  \
                      --idle-exit <secs>    Exit after N seconds idle, 0=never (default: 0)\n  \
                      --secure-cookie       Mark session cookie Secure (enable behind HTTPS)\n  \
+                     --tls-cert <pem>      TLS cert PEM (requires --features tls)\n  \
+                     --tls-key <pem>       TLS private key PEM (requires --features tls)\n  \
                      --version             Print version and enabled modules",
                     env!("CARGO_PKG_VERSION")
                 );
@@ -69,7 +77,29 @@ fn parse_args() -> Result<Option<Config>, String> {
             "--secure-cookie" => {
                 secure_cookie = true;
             }
+            #[cfg(feature = "tls")]
+            "--tls-cert" => {
+                tls_cert = Some(PathBuf::from(args.next().ok_or("--tls-cert requires a path")?));
+            }
+            #[cfg(feature = "tls")]
+            "--tls-key" => {
+                tls_key = Some(PathBuf::from(args.next().ok_or("--tls-key requires a path")?));
+            }
+            #[cfg(not(feature = "tls"))]
+            "--tls-cert" | "--tls-key" => {
+                return Err("TLS flags require building with --features tls".into());
+            }
             other => return Err(format!("unknown flag: {other} (try --help)")),
+        }
+    }
+
+    #[cfg(feature = "tls")]
+    {
+        if tls_cert.is_some() != tls_key.is_some() {
+            return Err("both --tls-cert and --tls-key must be provided together".into());
+        }
+        if tls_cert.is_some() {
+            secure_cookie = true;
         }
     }
 
@@ -79,6 +109,10 @@ fn parse_args() -> Result<Option<Config>, String> {
         file_root,
         idle_exit_secs,
         secure_cookie,
+        #[cfg(feature = "tls")]
+        tls_cert,
+        #[cfg(feature = "tls")]
+        tls_key,
     }))
 }
 
@@ -168,6 +202,27 @@ async fn main() {
 
     let local_addr = listener.local_addr().unwrap_or(config.bind);
     let mods = enabled_builtin_modules();
+    let app = modules::build_router(state.clone());
+
+    #[cfg(feature = "tls")]
+    if let (Some(cert), Some(key)) = (&config.tls_cert, &config.tls_key) {
+        let acceptor = tls::load_acceptor(cert, key).unwrap_or_else(|e| {
+            eprintln!("error: failed to load TLS cert/key: {e}");
+            std::process::exit(1);
+        });
+        println!(
+            "FerroHelm v{} listening on https://{} (modules: {})",
+            env!("CARGO_PKG_VERSION"),
+            local_addr,
+            if mods.is_empty() { "none".into() } else { mods.join(", ") }
+        );
+        if let Err(e) = tls::serve_tls(listener, acceptor, app, state).await {
+            eprintln!("server error: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     println!(
         "FerroHelm v{} listening on http://{} (modules: {})",
         env!("CARGO_PKG_VERSION"),
@@ -175,7 +230,6 @@ async fn main() {
         if mods.is_empty() { "none".into() } else { mods.join(", ") }
     );
 
-    let app = modules::build_router(state.clone());
     if let Err(e) = axum::serve(listener, app)
         .with_graceful_shutdown(wait_for_shutdown(state))
         .await

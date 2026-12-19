@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const AUDIT_CAPACITY: usize = 200;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind: SocketAddr,
@@ -17,8 +18,13 @@ pub struct Config {
     pub file_root: PathBuf,
     pub idle_exit_secs: u64,
     pub secure_cookie: bool,
+    #[cfg(feature = "tls")]
+    pub tls_cert: Option<PathBuf>,
+    #[cfg(feature = "tls")]
+    pub tls_key: Option<PathBuf>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize)]
 pub struct AuditEvent {
     pub timestamp_unix_ms: u64,
@@ -27,6 +33,7 @@ pub struct AuditEvent {
     pub detail: String,
 }
 
+#[allow(dead_code)]
 #[derive(Clone)]
 pub struct AppState {
     pub config: Arc<Config>,
@@ -59,6 +66,7 @@ impl AppState {
         self.last_activity_ms.store(unix_ms(), Ordering::Relaxed);
     }
 
+    #[allow(dead_code)]
     pub fn record_audit(&self, actor: impl Into<String>, action: impl Into<String>, detail: impl Into<String>) {
         let ev = AuditEvent {
             timestamp_unix_ms: unix_ms(),
@@ -74,6 +82,7 @@ impl AppState {
         }
     }
 
+    #[allow(dead_code)]
     pub fn audit_snapshot(&self) -> Vec<AuditEvent> {
         self.audit
             .lock()

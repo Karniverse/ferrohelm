@@ -24,6 +24,20 @@ struct FileEntry {
     modified_unix_ms: u64,
 }
 
+fn display_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    s.into_owned()
+}
+
 fn err(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(serde_json::json!({ "error": msg.into() }))).into_response()
 }
@@ -87,7 +101,7 @@ async fn list_dir(State(state): State<AppState>, Query(q): Query<PathQuery>) -> 
             .unwrap_or(0);
         entries.push(FileEntry {
             name: item.file_name().to_string_lossy().into_owned(),
-            path: item.path().to_string_lossy().into_owned(),
+            path: display_path(&item.path()),
             is_dir: meta.is_dir(),
             size: meta.len(),
             modified_unix_ms,
@@ -98,13 +112,13 @@ async fn list_dir(State(state): State<AppState>, Query(q): Query<PathQuery>) -> 
     let parent = if dir != canon_root {
         dir.parent()
             .filter(|p| p.starts_with(&canon_root))
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(display_path)
     } else {
         None
     };
 
     Json(serde_json::json!({
-        "path": dir.to_string_lossy(),
+        "path": display_path(&dir),
         "parent": parent,
         "entries": entries,
     }))
@@ -127,7 +141,7 @@ async fn read_file(State(state): State<AppState>, Query(q): Query<PathQuery>) ->
     }
     match tokio::fs::read_to_string(&target).await {
         Ok(content) => Json(serde_json::json!({
-            "path": target.to_string_lossy(),
+            "path": display_path(&target),
             "content": content,
         }))
         .into_response(),
@@ -152,7 +166,7 @@ async fn write_file(State(state): State<AppState>, Json(body): Json<WritePayload
             target.file_name().unwrap_or_default().to_string_lossy()
         ));
         if tokio::fs::copy(&target, &bak).await.is_ok() {
-            Some(bak.to_string_lossy().into_owned())
+            Some(display_path(&bak))
         } else {
             None
         }
@@ -163,7 +177,7 @@ async fn write_file(State(state): State<AppState>, Json(body): Json<WritePayload
     if let Err(e) = tokio::fs::write(&target, body.content.as_bytes()).await {
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("write failed: {e}"));
     }
-    state.record_audit("admin", "files.write", target.to_string_lossy().into_owned());
+    state.record_audit("admin", "files.write", display_path(&target));
     Json(serde_json::json!({ "ok": true, "backup": backup_path })).into_response()
 }
 
@@ -185,8 +199,8 @@ async fn mkdir(State(state): State<AppState>, Json(body): Json<MkdirPayload>) ->
     if let Err(e) = tokio::fs::create_dir(&dest).await {
         return err(StatusCode::BAD_REQUEST, format!("mkdir failed: {e}"));
     }
-    state.record_audit("admin", "files.mkdir", dest.to_string_lossy().into_owned());
-    Json(serde_json::json!({ "ok": true, "path": dest.to_string_lossy() })).into_response()
+    state.record_audit("admin", "files.mkdir", display_path(&dest));
+    Json(serde_json::json!({ "ok": true, "path": display_path(&dest) })).into_response()
 }
 
 async fn delete_entry(State(state): State<AppState>, Query(q): Query<PathQuery>) -> Response {
@@ -208,7 +222,7 @@ async fn delete_entry(State(state): State<AppState>, Query(q): Query<PathQuery>)
     };
     match res {
         Ok(()) => {
-            state.record_audit("admin", "files.delete", target.to_string_lossy().into_owned());
+            state.record_audit("admin", "files.delete", display_path(&target));
             Json(serde_json::json!({ "ok": true })).into_response()
         }
         Err(e) => err(StatusCode::BAD_REQUEST, format!("delete failed: {e}")),
@@ -240,9 +254,9 @@ async fn upload_file(
     state.record_audit(
         "admin",
         "files.upload",
-        format!("{} ({} B)", dest.to_string_lossy(), body.len()),
+        format!("{} ({} B)", display_path(&dest), body.len()),
     );
-    Json(serde_json::json!({ "ok": true, "path": dest.to_string_lossy() })).into_response()
+    Json(serde_json::json!({ "ok": true, "path": display_path(&dest) })).into_response()
 }
 
 async fn download_file(State(state): State<AppState>, Query(q): Query<PathQuery>) -> Response {

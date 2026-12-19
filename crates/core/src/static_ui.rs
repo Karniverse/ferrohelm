@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 #[folder = "../../ui/dist"]
 struct Assets;
 
+#[cfg(feature = "embed-ui")]
 fn mime_for(path: &str) -> &'static str {
     let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {

@@ -89,6 +89,10 @@ cargo build --release
 # Ultra-minimal core build (disable all default built-in modules)
 cargo build --release --no-default-features
 
+# Enable optional direct HTTPS (rustls + ring)
+cargo build --release --features tls
+# Run with: ferrohelm --tls-cert cert.pem --tls-key key.pem
+
 # Static Linux cross-builds (configure linker / zigbuild for your host)
 cargo build --release --target x86_64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl
