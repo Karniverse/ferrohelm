@@ -21,6 +21,8 @@ pub mod files;
 pub mod logs;
 #[cfg(feature = "mod-market")]
 pub mod market;
+#[cfg(feature = "mod-market")]
+pub mod runner;
 #[cfg(feature = "mod-processes")]
 pub mod processes;
 #[cfg(feature = "mod-terminal")]
@@ -139,9 +141,23 @@ pub fn build_router(state: AppState) -> Router {
         api = api.merge(auth::public_router());
     }
 
-    Router::new()
-        .nest("/api", api)
-        .fallback(static_ui::serve)
+    #[allow(unused_mut)]
+    let mut root = Router::new().nest("/api", api);
+    #[cfg(feature = "mod-market")]
+    {
+        let mut ui_mods = Router::new()
+            .route("/m/{id}/{*asset}", get(market::serve_module_ui));
+        #[cfg(feature = "mod-auth")]
+        {
+            ui_mods = ui_mods.route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                auth::require_auth,
+            ));
+        }
+        root = root.merge(ui_mods);
+    }
+
+    root.fallback(static_ui::serve)
         .layer(middleware::from_fn_with_state(state.clone(), track_activity))
         .with_state(state)
 }

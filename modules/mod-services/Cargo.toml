@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for managing systemd units (Linux) and SCM services (Windows)."
+
+[[bin]]
+name = "ferrohelm-mod-services"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

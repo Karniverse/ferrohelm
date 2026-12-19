@@ -1,0 +1,16 @@
+{
+  "id": "services",
+  "name": "Services",
+  "version": "0.1.0",
+  "description": "Manage systemd units on Linux and SCM services on Windows. Spawns on demand and exits when idle.",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "ipc_dbus" },
+    { "kind": "sys_privileged" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

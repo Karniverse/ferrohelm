@@ -7,6 +7,14 @@ rust-version.workspace = true
 repository.workspace = true
 description = "Shared manifest schema, IPC framing, capability model, and OS traits for FerroHelm."
 
+[features]
+default = []
+verify = ["dep:ed25519-dalek", "dep:sha2", "dep:tar", "dep:flate2"]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std"], optional = true }
+sha2 = { version = "0.10", optional = true }
+tar = { version = "0.4", optional = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }

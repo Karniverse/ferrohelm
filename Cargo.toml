@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/sdk",
     "crates/core",
+    "crates/fh-sign",
+    "modules/mod-services",
 ]
 
 [workspace.package]

@@ -1,0 +1,20 @@
+[package]
+name = "fh-sign"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Ed25519 module packager, signer, and verifier CLI for FerroHelm."
+
+[[bin]]
+name = "fh-sign"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk = { workspace = true, features = ["verify"] }
+ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = "0.4"
+getrandom = "0.2"
+serde_json.workspace = true

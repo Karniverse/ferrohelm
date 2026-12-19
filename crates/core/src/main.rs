@@ -23,6 +23,8 @@ fn parse_args() -> Result<Option<Config>, String> {
     let mut file_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut idle_exit_secs: u64 = 0;
     let mut secure_cookie = false;
+    let mut trusted_keys = Vec::new();
+    let mut mod_idle_secs: u64 = 180;
     #[cfg(feature = "tls")]
     let mut tls_cert: Option<PathBuf> = None;
     #[cfg(feature = "tls")]
@@ -41,7 +43,9 @@ fn parse_args() -> Result<Option<Config>, String> {
                      --file-root <path>    Root jail for Files module (default: current dir)\n  \
                      --idle-exit <secs>    Exit after N seconds idle, 0=never (default: 0)\n  \
                      --secure-cookie       Mark session cookie Secure (enable behind HTTPS)\n  \
-                     --tls-cert <pem>      TLS cert PEM (requires --features tls)\n  \
+                     --trusted-key <hex>   Trusted Ed25519 module pubkey (repeatable)\n  \
+                     --mod-idle-secs <n>   Default external module idle exit (default: 180)\n  \
+                     --tls-cert <pem>      TLS cert PEM (requires --features tls)\n  \\
                      --tls-key <pem>       TLS private key PEM (requires --features tls)\n  \
                      --version             Print version and enabled modules",
                     env!("CARGO_PKG_VERSION")
@@ -76,6 +80,13 @@ fn parse_args() -> Result<Option<Config>, String> {
             }
             "--secure-cookie" => {
                 secure_cookie = true;
+            }
+            "--trusted-key" => {
+                trusted_keys.push(args.next().ok_or("--trusted-key requires a 64-char hex key")?);
+            }
+            "--mod-idle-secs" => {
+                let v = args.next().ok_or("--mod-idle-secs requires seconds")?;
+                mod_idle_secs = v.parse().map_err(|e| format!("invalid --mod-idle-secs '{v}': {e}"))?;
             }
             #[cfg(feature = "tls")]
             "--tls-cert" => {
@@ -113,6 +124,8 @@ fn parse_args() -> Result<Option<Config>, String> {
         tls_cert,
         #[cfg(feature = "tls")]
         tls_key,
+        trusted_keys,
+        mod_idle_secs,
     }))
 }
 
@@ -203,6 +216,9 @@ async fn main() {
     let local_addr = listener.local_addr().unwrap_or(config.bind);
     let mods = enabled_builtin_modules();
     let app = modules::build_router(state.clone());
+
+    #[cfg(feature = "mod-market")]
+    crate::modules::runner::spawn_idle_reaper(state.modules.clone());
 
     #[cfg(feature = "tls")]
     if let (Some(cert), Some(key)) = (&config.tls_cert, &config.tls_key) {

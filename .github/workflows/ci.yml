@@ -43,7 +43,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run unit tests
-        run: cargo test --workspace
+        run: cargo test --workspace --features ferrohelm-sdk/verify
       - name: Check minimal build (--no-default-features)
         run: cargo check --no-default-features
       - name: Check TLS build (--features tls)

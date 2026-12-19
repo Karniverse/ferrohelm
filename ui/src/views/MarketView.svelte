@@ -2,29 +2,227 @@
   import { onMount } from 'svelte';
   import { apiFetch } from '../lib/api.js';
 
+  let { onRefreshModules = () => {}, onOpenModule = () => {} } = $props();
+
   let builtin = $state([]);
+  let installed = $state([]);
+  let trustedKeys = $state([]);
   let catalog = $state([]);
   let registryNote = $state('');
   let err = $state('');
+  let msg = $state('');
+
+  // Key trust & install form
+  let newKey = $state('');
+  let shaInput = $state('');
+  let sigInput = $state('');
+  let bundleFile = $state(null);
+  let busy = $state(false);
 
   async function load() {
     err = '';
     try {
       const data = await apiFetch('/api/market');
       builtin = data.builtin || [];
+      installed = data.installed || [];
+      trustedKeys = data.trusted_keys || [];
       catalog = data.catalog || [];
       registryNote = data.registry_note || '';
+      onRefreshModules();
     } catch (e) {
       err = e.message;
     }
   }
 
-  onMount(load);
+  async function addKey(e) {
+    e.preventDefault();
+    err = '';
+    msg = '';
+    try {
+      await apiFetch('/api/market/keys', { method: 'POST', json: { public_key_hex: newKey.trim() } });
+      newKey = '';
+      msg = 'Trusted Ed25519 signing key added.';
+      await load();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
 
+  async function removeKey(key) {
+    if (!confirm('Remove this trusted signing key?')) return;
+    err = '';
+    try {
+      await apiFetch('/api/market/keys', { method: 'DELETE', json: { public_key_hex: key } });
+      await load();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function installBundle(e) {
+    e.preventDefault();
+    if (!bundleFile) {
+      err = 'Select a .tar.gz module bundle first.';
+      return;
+    }
+    busy = true;
+    err = '';
+    msg = '';
+    try {
+      const buf = await bundleFile.arrayBuffer();
+      const qs = new URLSearchParams({
+        sha256: shaInput.trim(),
+        sig: sigInput.trim(),
+      });
+      const res = await apiFetch(`/api/market/install?${qs}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: buf,
+      });
+      msg = `Verified & installed "${res.manifest.id}" v${res.manifest.version}.`;
+      shaInput = '';
+      sigInput = '';
+      bundleFile = null;
+      await load();
+    } catch (ex) {
+      err = ex.message;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function stopMod(id) {
+    err = '';
+    msg = '';
+    try {
+      await apiFetch(`/api/market/stop/${encodeURIComponent(id)}`, { method: 'POST' });
+      msg = `Stopped "${id}" (0 MB idle).`;
+      await load();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function uninstallMod(id) {
+    if (!confirm(`Uninstall external module "${id}"?`)) return;
+    err = '';
+    msg = '';
+    try {
+      await apiFetch(`/api/market/uninstall/${encodeURIComponent(id)}`, { method: 'POST' });
+      msg = `Uninstalled "${id}".`;
+      await load();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function readSigFile(ev) {
+    const f = ev.target.files?.[0];
+    if (!f) return;
+    sigInput = (await f.text()).trim();
+    ev.target.value = '';
+  }
+
+  onMount(load);
   const groups = $derived([...new Set(catalog.map((c) => c.category))]);
 </script>
 
 {#if err}<div class="alert err">{err}</div>{/if}
+{#if msg}<div class="alert ok">{msg}</div>{/if}
+
+<div class="card" style="margin-bottom: 14px;">
+  <div class="card-head">
+    <span class="card-label">Installed External Modules</span>
+    <span class="badge ok mono">{installed.length} installed</span>
+  </div>
+  {#if !installed.length}
+    <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
+      No external modules installed yet. Add a trusted Ed25519 key and upload a signed <code class="mono">.tar.gz</code> bundle below (built with <code class="mono">fh-sign pack</code>).
+    </p>
+  {:else}
+    <div class="grid grid-3">
+      {#each installed as mod (mod.id)}
+        <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+            <strong style="font-size: 13px;">{mod.name}</strong>
+            <span class={`badge mono ${mod.running ? 'ok' : ''}`}>
+              {mod.running ? `PID ${mod.pid}` : '0 MB idle'}
+            </span>
+          </div>
+          <div class="mono" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
+            {mod.id} · v{mod.version} · idle {mod.idle_timeout_secs}s
+          </div>
+          <p style="font-size: 12px; color: var(--text-muted); margin: 6px 0 8px;">{mod.description}</p>
+          <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px;">
+            {#each mod.capabilities as cap}
+              <span class="badge warn mono">{cap.kind}</span>
+            {/each}
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <button class="btn primary sm" onclick={() => onOpenModule(mod.id)}>Open</button>
+            {#if mod.running}
+              <button class="btn sm" onclick={() => stopMod(mod.id)}>Stop</button>
+            {/if}
+            <button class="btn danger sm" onclick={() => uninstallMod(mod.id)}>Remove</button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  {/if}
+</div>
+
+<div class="grid grid-2" style="margin-bottom: 14px;">
+  <form class="card" onsubmit={installBundle}>
+    <div class="card-head">
+      <span class="card-label">Install Signed Module Bundle</span>
+      <span class="badge accent">SHA-256 + Ed25519</span>
+    </div>
+    <div class="field">
+      <label for="fh-bundle">Bundle (.tar.gz)</label>
+      <input id="fh-bundle" class="input" type="file" accept=".gz,.tgz" onchange={(e) => (bundleFile = e.target.files?.[0] || null)} required />
+    </div>
+    <div class="field">
+      <label for="fh-sha">Expected SHA-256 (64 hex)</label>
+      <input id="fh-sha" class="input mono" bind:value={shaInput} placeholder="from fh-sign pack output" required />
+    </div>
+    <div class="field">
+      <label for="fh-sig">Ed25519 Signature (128 hex)</label>
+      <div style="display: flex; gap: 6px;">
+        <input id="fh-sig" class="input mono" bind:value={sigInput} placeholder="paste or load .sig" required />
+        <label class="btn sm" style="cursor: pointer;">
+          .sig
+          <input type="file" accept=".sig,.txt" style="display: none;" onchange={readSigFile} />
+        </label>
+      </div>
+    </div>
+    <button class="btn primary sm" type="submit" disabled={busy}>
+      {busy ? 'Verifying & Installing…' : 'Verify & Install'}
+    </button>
+  </form>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="card-label">Trusted Ed25519 Signing Keys</span>
+      <span class="badge mono">{trustedKeys.length}</span>
+    </div>
+    <form onsubmit={addKey} style="display: flex; gap: 6px; margin-bottom: 10px;">
+      <input class="input mono" bind:value={newKey} placeholder="64-hex Ed25519 public key" required />
+      <button class="btn sm primary" type="submit">Trust</button>
+    </form>
+    {#if !trustedKeys.length}
+      <div style="font-size: 12px; color: var(--text-muted);">No trusted public keys configured yet. Installs are rejected until a key is trusted.</div>
+    {:else}
+      <div style="display: flex; flex-direction: column; gap: 6px;">
+        {#each trustedKeys as k}
+          <div style="display: flex; align-items: center; gap: 8px; background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px;">
+            <span class="mono" style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; flex: 1;" title={k}>{k}</span>
+            <button class="btn danger sm" onclick={() => removeKey(k)}>Del</button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  </div>
+</div>
 
 <div class="card" style="margin-bottom: 14px;">
   <div class="card-head">
@@ -47,8 +245,8 @@
 
 <div class="card">
   <div class="card-head">
-    <span class="card-label">Tier 2 — Downloadable Module Catalog</span>
-    <span class="badge accent">Phase 2 installer</span>
+    <span class="card-label">Tier 2 — Roadmap Module Catalog</span>
+    <span class="badge accent">On-demand binaries</span>
   </div>
   {#if registryNote}
     <p style="margin: 0 0 12px; font-size: 12.5px; color: var(--text-muted);">{registryNote}</p>

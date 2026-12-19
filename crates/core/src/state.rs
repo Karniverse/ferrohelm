@@ -22,6 +22,8 @@ pub struct Config {
     pub tls_cert: Option<PathBuf>,
     #[cfg(feature = "tls")]
     pub tls_key: Option<PathBuf>,
+    pub trusted_keys: Vec<String>,
+    pub mod_idle_secs: u64,
 }
 
 #[allow(dead_code)]
@@ -43,6 +45,8 @@ pub struct AppState {
     pub last_activity_ms: Arc<AtomicU64>,
     #[cfg(feature = "mod-auth")]
     pub auth: Arc<crate::modules::auth::AuthStore>,
+    #[cfg(feature = "mod-market")]
+    pub modules: Arc<crate::modules::runner::ModuleManager>,
 }
 
 impl AppState {
@@ -51,6 +55,12 @@ impl AppState {
         let now = unix_ms();
         #[cfg(feature = "mod-auth")]
         let auth = Arc::new(crate::modules::auth::AuthStore::load(&config.data_dir)?);
+        #[cfg(feature = "mod-market")]
+        let modules = Arc::new(crate::modules::runner::ModuleManager::new(
+            &config.data_dir,
+            config.trusted_keys.clone(),
+            config.mod_idle_secs,
+        )?);
         Ok(Self {
             config: Arc::new(config),
             audit: Arc::new(Mutex::new(VecDeque::with_capacity(AUDIT_CAPACITY))),
@@ -59,6 +69,8 @@ impl AppState {
             last_activity_ms: Arc::new(AtomicU64::new(now)),
             #[cfg(feature = "mod-auth")]
             auth,
+            #[cfg(feature = "mod-market")]
+            modules,
         })
     }
 

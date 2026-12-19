@@ -29,7 +29,7 @@ mod-processes = ["dep:sysinfo"]
 mod-files = []
 mod-terminal = ["dep:portable-pty", "dep:futures-util", "axum/ws"]
 mod-logs = []
-mod-market = []
+mod-market = ["ferrohelm-sdk/verify"]
 tls = ["dep:tokio-rustls", "dep:rustls-pemfile", "dep:hyper", "dep:hyper-util", "dep:tower"]
 
 [dependencies]

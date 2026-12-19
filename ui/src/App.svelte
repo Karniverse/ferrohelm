@@ -8,6 +8,7 @@
   import LogsView from './views/LogsView.svelte';
   import MarketView from './views/MarketView.svelte';
   import AuthView from './views/AuthView.svelte';
+  import ExternalModuleView from './views/ExternalModuleView.svelte';
 
   const navItems = [
     { id: 'vitals', label: 'Vitals', icon: 'M3 12h4l2-7 4 14 2-7h6' },
@@ -23,6 +24,7 @@
   let initialized = $state(true);
   let session = $state(null);
   let sysMeta = $state({ hostname: 'host', os: '', arch: '', version: '0.1.0', modules: [] });
+  let externalModules = $state([]);
   let activeTab = $state('vitals');
   let mobileMenu = $state(false);
   let sseStatus = $state('idle');
@@ -37,7 +39,16 @@
   const visibleNav = $derived(
     navItems.filter((item) => sysMeta.modules.length === 0 || sysMeta.modules.includes(item.id)),
   );
-  const currentTitle = $derived(navItems.find((n) => n.id === activeTab)?.label || 'FerroHelm');
+  const activeExternal = $derived(
+    activeTab.startsWith('ext:')
+      ? externalModules.find((m) => `ext:${m.id}` === activeTab) || null
+      : null,
+  );
+  const currentTitle = $derived(
+    activeExternal
+      ? activeExternal.name
+      : navItems.find((n) => n.id === activeTab)?.label || 'FerroHelm',
+  );
 
   async function bootstrap() {
     loading = true;
@@ -60,12 +71,30 @@
     }
   }
 
+  async function loadExternalModules() {
+    if (!sysMeta.modules?.includes('market')) {
+      externalModules = [];
+      return;
+    }
+    try {
+      const data = await apiFetch('/api/modules/installed');
+      externalModules = data.modules || [];
+      if (activeTab.startsWith('ext:')) {
+        const id = activeTab.slice(4);
+        if (!externalModules.some((m) => m.id === id)) activeTab = 'market';
+      }
+    } catch {
+      // ignore if market endpoint unavailable
+    }
+  }
+
   async function loadMeta() {
     const meta = await apiFetch('/api/system/info');
     sysMeta = meta;
-    if (meta.modules?.length && !meta.modules.includes(activeTab)) {
+    if (meta.modules?.length && !meta.modules.includes(activeTab) && !activeTab.startsWith('ext:')) {
       activeTab = meta.modules[0];
     }
+    await loadExternalModules();
   }
 
   async function handleAuthSubmit(e) {
@@ -202,6 +231,22 @@
             <span>{item.label}</span>
           </button>
         {/each}
+
+        {#if externalModules.length}
+          <div style="margin: 12px 10px 4px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-dim); font-weight: 600;">
+            External Modules
+          </div>
+          {#each externalModules as mod (mod.id)}
+            <button
+              class="nav-item"
+              class:active={activeTab === `ext:${mod.id}`}
+              onclick={() => selectTab(`ext:${mod.id}`)}
+            >
+              <span class="dot" class:ok={mod.running} title={mod.running ? `Running (PID ${mod.pid})` : 'Idle (0 MB)'}></span>
+              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{mod.name}</span>
+            </button>
+          {/each}
+        {/if}
       </nav>
 
       <div class="sidebar-foot">
@@ -221,6 +266,10 @@
           <span>{currentTitle}</span>
           {#if activeTab === 'vitals' && sseStatus === 'live'}
             <span class="badge ok">LIVE</span>
+          {:else if activeExternal}
+            <span class={`badge ${activeExternal.running ? 'ok' : ''}`}>
+              {activeExternal.running ? `PID ${activeExternal.pid}` : '0 MB idle'}
+            </span>
           {/if}
         </div>
         <div style="display: flex; align-items: center; gap: 10px;">
@@ -240,9 +289,11 @@
         {:else if activeTab === 'logs'}
           <LogsView />
         {:else if activeTab === 'market'}
-          <MarketView />
+          <MarketView onRefreshModules={loadExternalModules} onOpenModule={(id) => selectTab(`ext:${id}`)} />
         {:else if activeTab === 'auth'}
           <AuthView {session} onLogout={logout} />
+        {:else if activeExternal}
+          <ExternalModuleView mod={activeExternal} onRefreshModules={loadExternalModules} />
         {/if}
       </main>
     </div>

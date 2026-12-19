@@ -6,6 +6,8 @@
 pub mod manifest;
 pub mod rpc;
 pub mod traits;
+#[cfg(feature = "verify")]
+pub mod verify;
 
 pub use manifest::{Arch, Capability, ModuleManifest, ModuleTier, PlatformOs};
 pub use rpc::{MAX_FRAME_BYTES, RpcError, RpcRequest, RpcResponse, decode_frame, encode_frame};

@@ -13,7 +13,7 @@ This document locks the foundational architectural decisions for **FerroHelm** b
 | **Linux privilege boundary** | **Minimal helper daemon** over `/run/ferrohelm.sock` | Distro-agnostic, keeps the HTTP/WebSocket host unprivileged, and avoids fragile per-distro `polkit`/`sudoers` drift. |
 | **Platform priority** | **Linux-first** (`x86_64` + `aarch64` `musl`), Windows traits in `sdk` from day 1 | Ships fast on target Linux nodes without painting OS assumptions into core contracts. |
 | **UI shell** | **Svelte 5 + Vite + pure CSS tokens** | Tiny compiled output, zero heavy runtime framework, dynamic lazy-loading of module JS bundles. |
-| **Module distribution** | **Static GitHub Releases registry** (`index.json` + signed `.tar.zst`) | Zero server infrastructure to operate or secure. |
+| **Module distribution** | **Static GitHub Releases registry** (`index.json` + signed `.tar.gz`) | Zero server infrastructure; pure-Rust decompression (`flate2` + `tar`) avoids C `zstd` cross-compile dependencies. |
 
 ---
 
@@ -61,8 +61,8 @@ Do **not** use UPX on memory-constrained systems, as UPX unpacks binaries into R
 ## 4. IPC / RPC Protocol (`ferrohelm-sdk`)
 
 - **Transport:**
-  - Linux: Unix Domain Socket (`/run/ferrohelm/mod-<id>.sock`, mode `0600`).
-  - Windows: Named Pipe (`\\.\pipe\ferrohelm-mod-<id>`, ACL restricted to service/user SID).
+  - External Tier 2 modules (`ferrohelm-mod-<id>`): **private `stdin`/`stdout` pipes** spawned per module by `ferrohelm-core` (zero socket-file races, zero stale files on crash, strictly private to the parent-child pair, identical on Linux and Windows).
+  - Persistent privileged helper (`ferrohelm-helper`, Phase 2C): Unix Domain Socket (`/run/ferrohelm.sock`, mode `0600`) on Linux.
 - **Framing:** 4-byte little-endian unsigned length prefix (`u32`, max payload `16 MiB` in Phase 0) followed by a UTF-8 JSON envelope in Phase 0/1 (swappable to MessagePack via framing version byte if profiling ever warrants it).
 - **Envelope:** `RpcRequest { id, method, params }` and `RpcResponse { id, result, error }`.
 - **Reserved core methods:** `core.hello`, `core.health`, `core.shutdown`, `core.invoke`.
@@ -73,7 +73,7 @@ Do **not** use UPX on memory-constrained systems, as UPX unpacks binaries into R
 ## 5. Manifest & Supply-Chain Security
 
 ### Mandatory Verification Before Extraction
-1. Fetch `index.json` + archive `.tar.zst` + detached Ed25519 signature over HTTPS.
+1. Fetch `index.json` + archive `.tar.gz` + detached Ed25519 signature (or upload locally).
 2. Verify **SHA-256** digest matches `index.json`.
 3. Verify **Ed25519 signature** against pinned FerroHelm signing key(s) (or explicitly user-trusted third-party keys).
 4. Reject archives with path traversal (`..`), absolute paths, symlinks escaping target directory, or unexpected OS/arch mismatch.
