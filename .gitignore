@@ -1,0 +1,68 @@
+# Rust / Cargo
+/target/
+**/target/
+*.rs.bk
+*.pdb
+Cargo.lock
+
+# Note: commit Cargo.lock for binary workspaces once Phase 1 stabilizes if reproducible builds are preferred.
+# Remove the line above if you want Cargo.lock tracked.
+
+# Frontend (Svelte 5 / Vite / Node)
+node_modules/
+**/node_modules/
+ui/dist/
+ui/.svelte-kit/
+.vite/
+*.local
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+
+# Module build outputs & signed release bundles
+/dist/
+/modules-dist/
+*.tar.zst
+*.sig
+
+# Local runtime state, secrets, TLS certs, and signing keys
+/data/
+/run/
+*.env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.age
+*.sock
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+
+# Logs & temporary files
+*.log
+*.bak
+*.tmp
+temp/
+tmp/
+
+# IDEs & editors
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.swp
+*.swo
+*~
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+updatetogit.bat

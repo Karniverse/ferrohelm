@@ -1,0 +1,33 @@
+[package]
+name = "ferrohelm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Ultra-light modular server dashboard host binary for FerroHelm."
+
+[[bin]]
+name = "ferrohelm"
+path = "src/main.rs"
+
+[features]
+default = [
+    "mod-auth",
+    "mod-vitals",
+    "mod-processes",
+    "mod-files",
+    "mod-terminal",
+    "mod-logs",
+    "mod-market",
+]
+mod-auth = []
+mod-vitals = []
+mod-processes = []
+mod-files = []
+mod-terminal = []
+mod-logs = []
+mod-market = []
+
+[dependencies]
+ferrohelm-sdk.workspace = true

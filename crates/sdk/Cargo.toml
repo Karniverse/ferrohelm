@@ -1,0 +1,12 @@
+[package]
+name = "ferrohelm-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Shared manifest schema, IPC framing, capability model, and OS traits for FerroHelm."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
