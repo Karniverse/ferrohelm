@@ -1,0 +1,11 @@
+[Unit]
+Description=FerroHelm Web Dashboard Socket (zero-idle activation)
+Documentation=https://github.com/Karniverse/ferrohelm
+
+[Socket]
+ListenStream=9090
+NoDelay=true
+ReusePort=true
+
+[Install]
+WantedBy=sockets.target

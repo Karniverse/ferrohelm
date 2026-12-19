@@ -1,0 +1,26 @@
+[Unit]
+Description=FerroHelm Ultra-Light Server Dashboard
+Documentation=https://github.com/Karniverse/ferrohelm
+Requires=ferrohelm.socket
+After=network.target ferrohelm.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ferrohelm --data-dir /var/lib/ferrohelm --idle-exit 300
+StateDirectory=ferrohelm
+RuntimeDirectory=ferrohelm
+Restart=on-failure
+RestartSec=2s
+
+# Hardening — adjust or run privileged ops through ferrohelm-helper (Phase 2).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/ferrohelm /run/ferrohelm
+
+# Memory guardrail
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

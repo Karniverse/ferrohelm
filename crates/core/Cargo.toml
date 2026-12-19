@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [features]
 default = [
+    "embed-ui",
     "mod-auth",
     "mod-vitals",
     "mod-processes",
@@ -21,13 +22,24 @@ default = [
     "mod-logs",
     "mod-market",
 ]
-mod-auth = []
-mod-vitals = []
-mod-processes = []
+embed-ui = ["dep:rust-embed"]
+mod-auth = ["dep:argon2", "dep:rand_core"]
+mod-vitals = ["dep:sysinfo", "dep:futures-util"]
+mod-processes = ["dep:sysinfo"]
 mod-files = []
-mod-terminal = []
+mod-terminal = ["dep:portable-pty", "dep:futures-util", "axum/ws"]
 mod-logs = []
 mod-market = []
 
 [dependencies]
 ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "time", "signal", "fs", "sync", "macros", "process"] }
+rust-embed = { version = "8", optional = true }
+sysinfo = { version = "0.33", default-features = false, features = ["system", "disk", "network", "component"], optional = true }
+portable-pty = { version = "0.9", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"], optional = true }
+argon2 = { version = "0.5", optional = true }
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }

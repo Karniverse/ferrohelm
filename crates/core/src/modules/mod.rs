@@ -1,0 +1,145 @@
+//! Feature-gated module routers and system metadata endpoint.
+
+use crate::state::{AppState, enabled_builtin_modules};
+use crate::static_ui;
+use axum::Json;
+use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use ferrohelm_sdk::PROTOCOL_VERSION;
+use serde::Serialize;
+use std::sync::atomic::Ordering;
+
+#[cfg(feature = "mod-auth")]
+pub mod auth;
+#[cfg(feature = "mod-files")]
+pub mod files;
+#[cfg(feature = "mod-logs")]
+pub mod logs;
+#[cfg(feature = "mod-market")]
+pub mod market;
+#[cfg(feature = "mod-processes")]
+pub mod processes;
+#[cfg(feature = "mod-terminal")]
+pub mod terminal;
+#[cfg(feature = "mod-vitals")]
+pub mod vitals;
+
+#[derive(Serialize)]
+struct SystemInfo {
+    hostname: String,
+    os: &'static str,
+    arch: &'static str,
+    version: &'static str,
+    protocol_version: u32,
+    modules: Vec<&'static str>,
+}
+
+fn read_hostname() -> String {
+    if let Ok(h) = std::env::var("HOSTNAME") {
+        if !h.trim().is_empty() {
+            return h;
+        }
+    }
+    if let Ok(h) = std::env::var("COMPUTERNAME") {
+        if !h.trim().is_empty() {
+            return h;
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+        let t = h.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    "ferrohelm-node".to_string()
+}
+
+async fn system_info() -> Json<SystemInfo> {
+    Json(SystemInfo {
+        hostname: read_hostname(),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        version: env!("CARGO_PKG_VERSION"),
+        protocol_version: PROTOCOL_VERSION,
+        modules: enabled_builtin_modules(),
+    })
+}
+
+async fn health() -> impl IntoResponse {
+    (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
+}
+
+struct RequestGuard(AppState);
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        self.0.active_requests.fetch_sub(1, Ordering::Relaxed);
+        self.0.touch();
+    }
+}
+
+async fn track_activity(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    state.active_requests.fetch_add(1, Ordering::Relaxed);
+    state.touch();
+    let _guard = RequestGuard(state);
+    let mut resp = next.run(req).await;
+    static_ui::apply_security_headers(&mut resp);
+    resp
+}
+
+pub fn build_router(state: AppState) -> Router {
+    let mut protected = Router::new().route("/system/info", get(system_info));
+
+    #[cfg(feature = "mod-vitals")]
+    {
+        protected = protected.merge(vitals::router());
+    }
+    #[cfg(feature = "mod-processes")]
+    {
+        protected = protected.merge(processes::router());
+    }
+    #[cfg(feature = "mod-files")]
+    {
+        protected = protected.merge(files::router());
+    }
+    #[cfg(feature = "mod-terminal")]
+    {
+        protected = protected.merge(terminal::router());
+    }
+    #[cfg(feature = "mod-logs")]
+    {
+        protected = protected.merge(logs::router());
+    }
+    #[cfg(feature = "mod-market")]
+    {
+        protected = protected.merge(market::router());
+    }
+    #[cfg(feature = "mod-auth")]
+    {
+        protected = protected
+            .merge(auth::protected_router())
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                auth::require_auth,
+            ));
+    }
+
+    let mut api = Router::new()
+        .route("/health", get(health))
+        .merge(protected);
+
+    #[cfg(feature = "mod-auth")]
+    {
+        api = api.merge(auth::public_router());
+    }
+
+    Router::new()
+        .nest("/api", api)
+        .fallback(static_ui::serve)
+        .layer(middleware::from_fn_with_state(state.clone(), track_activity))
+        .with_state(state)
+}

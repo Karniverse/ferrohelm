@@ -1,0 +1,250 @@
+<script>
+  import { onMount } from 'svelte';
+  import { apiFetch, setCsrfToken } from './lib/api.js';
+  import VitalsView from './views/VitalsView.svelte';
+  import ProcessesView from './views/ProcessesView.svelte';
+  import FilesView from './views/FilesView.svelte';
+  import TerminalView from './views/TerminalView.svelte';
+  import LogsView from './views/LogsView.svelte';
+  import MarketView from './views/MarketView.svelte';
+  import AuthView from './views/AuthView.svelte';
+
+  const navItems = [
+    { id: 'vitals', label: 'Vitals', icon: 'M3 12h4l2-7 4 14 2-7h6' },
+    { id: 'processes', label: 'Processes', icon: 'M4 6h16M4 12h10M4 18h13' },
+    { id: 'files', label: 'Files', icon: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' },
+    { id: 'terminal', label: 'Terminal', icon: 'm4 8 5 4-5 4m7 0h9' },
+    { id: 'logs', label: 'Logs', icon: 'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 5h6m-6 4h6m-6 4h4' },
+    { id: 'market', label: 'Modules', icon: 'M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z' },
+    { id: 'auth', label: 'Security', icon: 'M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7z' },
+  ];
+
+  let loading = $state(true);
+  let initialized = $state(true);
+  let session = $state(null);
+  let sysMeta = $state({ hostname: 'host', os: '', arch: '', version: '0.1.0', modules: [] });
+  let activeTab = $state('vitals');
+  let mobileMenu = $state(false);
+  let sseStatus = $state('idle');
+  let theme = $state(document.documentElement.dataset.theme || 'dark');
+
+  // Auth form
+  let username = $state('admin');
+  let password = $state('');
+  let authErr = $state('');
+  let authBusy = $state(false);
+
+  const visibleNav = $derived(
+    navItems.filter((item) => sysMeta.modules.length === 0 || sysMeta.modules.includes(item.id)),
+  );
+  const currentTitle = $derived(navItems.find((n) => n.id === activeTab)?.label || 'FerroHelm');
+
+  async function bootstrap() {
+    loading = true;
+    authErr = '';
+    try {
+      const info = await apiFetch('/api/auth/status');
+      initialized = info.initialized;
+      if (info.authenticated) {
+        session = { username: info.username, created_at_ms: info.created_at_ms };
+        setCsrfToken(info.csrf_token);
+        await loadMeta();
+      } else {
+        session = null;
+        setCsrfToken('');
+      }
+    } catch (e) {
+      authErr = e.message || 'Unable to reach FerroHelm backend';
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function loadMeta() {
+    const meta = await apiFetch('/api/system/info');
+    sysMeta = meta;
+    if (meta.modules?.length && !meta.modules.includes(activeTab)) {
+      activeTab = meta.modules[0];
+    }
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    authBusy = true;
+    authErr = '';
+    try {
+      const endpoint = initialized ? '/api/auth/login' : '/api/auth/setup';
+      const data = await apiFetch(endpoint, {
+        method: 'POST',
+        json: { username: username.trim(), password },
+      });
+      initialized = true;
+      session = { username: data.username, created_at_ms: data.created_at_ms };
+      setCsrfToken(data.csrf_token);
+      password = '';
+      await loadMeta();
+    } catch (err) {
+      authErr = err.message;
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  async function logout() {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore logout error when session already gone
+    }
+    session = null;
+    setCsrfToken('');
+    sseStatus = 'idle';
+  }
+
+  function toggleTheme() {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('fh-theme', theme);
+  }
+
+  function selectTab(id) {
+    activeTab = id;
+    mobileMenu = false;
+  }
+
+  onMount(() => {
+    bootstrap();
+    const onUnauth = () => {
+      session = null;
+      setCsrfToken('');
+      sseStatus = 'idle';
+    };
+    window.addEventListener('fh:unauthorized', onUnauth);
+    return () => window.removeEventListener('fh:unauthorized', onUnauth);
+  });
+</script>
+
+{#if loading}
+  <div class="auth-wrap">
+    <div style="color: var(--text-muted);" class="mono">Starting FerroHelm…</div>
+  </div>
+{:else if !session}
+  <div class="auth-wrap">
+    <form class="auth-card" onsubmit={handleAuthSubmit}>
+      <div class="brand-row" style="margin-bottom: 6px;">
+        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M16 2 28 8v10c0 6-5.2 10.6-12 12C9.2 28.6 4 24 4 18V8z" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="2.4" />
+          <path d="M11 13h10v2.6h-3.7V23h-2.6v-7.4H11z" fill="var(--text)" />
+        </svg>
+        <span>FerroHelm</span>
+        <span class="brand-badge">v0.1</span>
+      </div>
+      <p style="margin: 0 0 20px; color: var(--text-muted); font-size: 12.5px;">
+        {initialized
+          ? 'Sign in to manage this node.'
+          : 'First-run setup: create the local administrator account (stored as Argon2id hash).'}
+      </p>
+
+      {#if authErr}
+        <div class="alert err">{authErr}</div>
+      {/if}
+
+      <div class="field">
+        <label for="fh-user">Username</label>
+        <input id="fh-user" class="input" bind:value={username} autocomplete="username" required />
+      </div>
+      <div class="field">
+        <label for="fh-pass">{initialized ? 'Password' : 'Password (min 8 chars)'}</label>
+        <input
+          id="fh-pass"
+          class="input"
+          type="password"
+          bind:value={password}
+          minlength={initialized ? 1 : 8}
+          autocomplete={initialized ? 'current-password' : 'new-password'}
+          required
+        />
+      </div>
+      <button class="btn primary" type="submit" disabled={authBusy} style="width: 100%; justify-content: center; padding: 8px 12px; margin-top: 6px;">
+        {authBusy ? 'Authenticating…' : initialized ? 'Sign in' : 'Create Admin Account'}
+      </button>
+    </form>
+  </div>
+{:else}
+  <div class="shell">
+    <aside class="sidebar" class:open={mobileMenu}>
+      <div class="sidebar-head">
+        <div class="brand-row" style="font-size: 14.5px;">
+          <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
+            <path d="M16 2 28 8v10c0 6-5.2 10.6-12 12C9.2 28.6 4 24 4 18V8z" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="2.6" />
+            <path d="M11 13h10v2.6h-3.7V23h-2.6v-7.4H11z" fill="var(--text)" />
+          </svg>
+          <span>FerroHelm</span>
+        </div>
+        <span class="badge mono">{sysMeta.os || 'host'}</span>
+      </div>
+
+      <div class="host-meta">
+        <span class="dot" class:ok={sseStatus === 'live'} class:warn={sseStatus === 'connecting'} class:err={sseStatus === 'error'}></span>
+        <span class="mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{sysMeta.hostname}</span>
+      </div>
+
+      <nav class="nav" aria-label="Modules">
+        {#each visibleNav as item (item.id)}
+          <button
+            class="nav-item"
+            class:active={activeTab === item.id}
+            onclick={() => selectTab(item.id)}
+          >
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d={item.icon} />
+            </svg>
+            <span>{item.label}</span>
+          </button>
+        {/each}
+      </nav>
+
+      <div class="sidebar-foot">
+        <button class="btn ghost sm" onclick={toggleTheme} title="Toggle theme" aria-label="Toggle theme">
+          {theme === 'dark' ? 'Light' : 'Dark'}
+        </button>
+        <button class="btn ghost sm" onclick={logout}>Sign out</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <button class="btn ghost sm mobile-menu-btn" onclick={() => (mobileMenu = !mobileMenu)} aria-label="Toggle navigation">
+            ☰
+          </button>
+          <span>{currentTitle}</span>
+          {#if activeTab === 'vitals' && sseStatus === 'live'}
+            <span class="badge ok">LIVE</span>
+          {/if}
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <span class="mono" style="font-size: 11.5px; color: var(--text-muted);">{sysMeta.arch} · {session.username}</span>
+        </div>
+      </header>
+
+      <main class="content" class:flush={activeTab === 'terminal'}>
+        {#if activeTab === 'vitals'}
+          <VitalsView onStatus={(s) => (sseStatus = s)} />
+        {:else if activeTab === 'processes'}
+          <ProcessesView />
+        {:else if activeTab === 'files'}
+          <FilesView />
+        {:else if activeTab === 'terminal'}
+          <TerminalView />
+        {:else if activeTab === 'logs'}
+          <LogsView />
+        {:else if activeTab === 'market'}
+          <MarketView />
+        {:else if activeTab === 'auth'}
+          <AuthView {session} onLogout={logout} />
+        {/if}
+      </main>
+    </div>
+  </div>
+{/if}

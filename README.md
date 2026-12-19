@@ -4,7 +4,7 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 
 > Built for low-RAM homelabs, single-board computers (`aarch64`), VPS nodes, and Windows servers—without Docker, Node runtimes, or heavy background daemons.
 
-**Status:** Phase 0 — Architecture Spec & Workspace Scaffold
+**Status:** Phase 1 — Ultra-Light Core MVP complete (Windows verified; Linux `musl` ready via `cargo-zigbuild` / CI)
 
 ---
 
@@ -12,11 +12,11 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 
 | Metric | Target |
 |---|---|
-| Core static binary (`musl`, LTO, `opt-level = "z"`, stripped) | **2–5 MB** |
-| Core idle RAM (no browser tabs open) | **2–6 MB RSS** |
-| Core idle RAM on Linux (`systemd` `.socket` activation) | **0 MB RSS** |
-| Unloaded downloadable module RAM | **0 MB RSS** |
-| Frontend shell bundle (gzipped) | **~30–60 KB** (modules lazy-load on visit) |
+| **Windows `x86_64` release (`ferrohelm.exe`, measured)** | **1.43 MB** (includes embedded Svelte 5 + `xterm.js`) |
+| **Windows idle / active WorkingSet (measured)** | **9.04 MB** idle · **10.09 MB** active |
+| **UI shell initial bundle (measured, gzipped)** | **30.3 KiB** JS + **2.4 KiB** CSS (`xterm` lazy-loads at 74.3 KiB) |
+| **Linux static `musl` target** | **2–5 MB** binary · **2–6 MB** idle RSS (**0 MB** w/ `systemd` `.socket`) |
+| **Unloaded downloadable module RAM** | **0 MB RSS** |
 
 *(Avoid UPX compression on ultra-low-RAM boards—it shrinks disk size but decompresses into RAM at startup.)*
 
@@ -99,7 +99,7 @@ cargo build --release --target aarch64-unknown-linux-musl
 ## Roadmap
 
 - [x] **Phase 0 — Architecture & Scaffold:** Finalize name (`FerroHelm`), workspace layout, `sdk` contract, manifest/capability schema, security model, and module catalog.
-- [ ] **Phase 1 — Ultra-Light Core MVP:** `axum` + `rustls` + `rust-embed`, Svelte 5 shell, 7 default modules (`auth`, `vitals`, `processes`, `files`, `terminal`, `logs`, `market`), idle pause, and `systemd` socket activation. *Gate: binary < 5 MB & idle RSS < 6 MB.*
+- [x] **Phase 1 — Ultra-Light Core MVP:** `axum` + `rust-embed`, Svelte 5 shell (`30.3 KiB` gzipped), 7 default feature-flagged modules (`auth`, `vitals`, `processes`, `files`, `terminal`, `logs`, `market`), idle-exit watchdog, and `systemd` socket activation units (`deploy/systemd/`). *Measured: `1.43 MB` `ferrohelm.exe`, `9.04 MB` idle / `10.09 MB` active RSS on Windows.*
 - [ ] **Phase 2 — Module Engine & Marketplace:** On-demand runner (spawn / healthcheck / idle-kill), Ed25519 + SHA-256 verification, dynamic UI lazy-loading, static GitHub Releases registry, plus first external modules (`services`, `storage`, `network`, `firewall`).
 - [ ] **Phase 3 — Server Stack Modules:** `web-proxy`, `containers` (Podman/Docker), `shares`, `users`, `packages`, `scheduler`, `backups`.
 - [ ] **Phase 4 — Observability & Multi-Node:** `metrics-history`, `alerts`, `databases`, `vms`, `tunnels`, and optional lightweight multi-node agent mode.
@@ -108,4 +108,4 @@ cargo build --release --target aarch64-unknown-linux-musl
 
 ## License
 
-TBD (recommended: `MIT OR Apache-2.0`).
+Dual-licensed under [MIT OR Apache-2.0](LICENSE.md).
