@@ -1,7 +1,7 @@
 //! FerroHelm core host binary.
 //!
-//! Single-threaded Tokio runtime + feature-flagged built-in modules + idle-exit
-//! watchdog + Linux `systemd` socket activation for ultra-low memory usage.
+//! Single-threaded Tokio runtime + persistent `settings.json` (with CLI overrides)
+//! + feature-flagged built-in modules + idle-exit watchdog + Linux `systemd` socket activation.
 
 mod modules;
 mod state;
@@ -9,43 +9,35 @@ mod static_ui;
 #[cfg(feature = "tls")]
 mod tls;
 
+use modules::settings::AppSettings;
 use state::{AppState, Config, enabled_builtin_modules};
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
-fn parse_args() -> Result<Option<Config>, String> {
-    let mut bind: SocketAddr = "127.0.0.1:9090"
-        .parse()
-        .map_err(|_| "invalid default bind".to_string())?;
-    let mut data_dir = PathBuf::from("data");
-    let mut file_root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut idle_exit_secs: u64 = 0;
-    let mut secure_cookie = false;
-    let mut trusted_keys = Vec::new();
-    let mut mod_idle_secs: u64 = 180;
-    #[cfg(feature = "tls")]
-    let mut tls_cert: Option<PathBuf> = None;
-    #[cfg(feature = "tls")]
-    let mut tls_key: Option<PathBuf> = None;
+fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
 
-    let mut args = std::env::args().skip(1);
-    while let Some(flag) = args.next() {
-        match flag.as_str() {
+    // First pass: check --help / --version / --data-dir so settings.json loads from the right place.
+    let mut data_dir = PathBuf::from("data");
+    let mut i = 0;
+    while i < raw_args.len() {
+        match raw_args[i].as_str() {
             "-h" | "--help" => {
                 println!(
                     "FerroHelm v{}\n\n\
                      USAGE:\n  ferrohelm [OPTIONS]\n\n\
                      OPTIONS:\n  \
-                     --bind <addr:port>    HTTP bind address (default: 127.0.0.1:9090)\n  \
-                     --data-dir <path>     State/auth directory (default: ./data)\n  \
-                     --file-root <path>    Root jail for Files module (default: current dir)\n  \
-                     --idle-exit <secs>    Exit after N seconds idle, 0=never (default: 0)\n  \
-                     --secure-cookie       Mark session cookie Secure (enable behind HTTPS)\n  \
+                     --bind <addr:port>    Override bind address (settings.json default: 127.0.0.1:9090)\n  \
+                     --data-dir <path>     State/auth/settings directory (default: ./data)\n  \
+                     --file-root <path>    Override Files module root jail\n  \
+                     --idle-exit <secs>    Override core idle exit, 0=never\n  \
+                     --secure-cookie       Force Secure cookie flag\n  \
                      --trusted-key <hex>   Trusted Ed25519 module pubkey (repeatable)\n  \
-                     --mod-idle-secs <n>   Default external module idle exit (default: 180)\n  \
-                     --tls-cert <pem>      TLS cert PEM (requires --features tls)\n  \\
+                     --mod-idle-secs <n>   Override default external module idle exit\n  \
+                     --tls-cert <pem>      TLS cert PEM (requires --features tls)\n  \
                      --tls-key <pem>       TLS private key PEM (requires --features tls)\n  \
                      --version             Print version and enabled modules",
                     env!("CARGO_PKG_VERSION")
@@ -64,22 +56,57 @@ fn parse_args() -> Result<Option<Config>, String> {
                 );
                 return Ok(None);
             }
+            "--data-dir" => {
+                data_dir = PathBuf::from(
+                    raw_args
+                        .get(i + 1)
+                        .ok_or("--data-dir requires a path")?,
+                );
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let settings = AppSettings::load(&data_dir);
+    let mut bind: SocketAddr = format!("{}:{}", settings.bind_host, settings.port)
+        .parse()
+        .unwrap_or_else(|_| "127.0.0.1:9090".parse().expect("valid default bind"));
+    let mut file_root = PathBuf::from(&settings.file_root);
+    let mut idle_exit_secs = settings.idle_exit_secs;
+    let mut secure_cookie = settings.secure_cookie;
+    let mut trusted_keys = Vec::new();
+    let mut mod_idle_secs = settings.mod_idle_secs;
+    let mut cli_overrides = Vec::new();
+    #[cfg(feature = "tls")]
+    let mut tls_cert: Option<PathBuf> = None;
+    #[cfg(feature = "tls")]
+    let mut tls_key: Option<PathBuf> = None;
+
+    let mut args = raw_args.into_iter();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--data-dir" => {
+                let _ = args.next();
+            }
             "--bind" => {
                 let v = args.next().ok_or("--bind requires addr:port")?;
                 bind = v.parse().map_err(|e| format!("invalid --bind '{v}': {e}"))?;
-            }
-            "--data-dir" => {
-                data_dir = PathBuf::from(args.next().ok_or("--data-dir requires a path")?);
+                cli_overrides.push("bind".into());
             }
             "--file-root" => {
                 file_root = PathBuf::from(args.next().ok_or("--file-root requires a path")?);
+                cli_overrides.push("file_root".into());
             }
             "--idle-exit" => {
                 let v = args.next().ok_or("--idle-exit requires seconds")?;
                 idle_exit_secs = v.parse().map_err(|e| format!("invalid --idle-exit '{v}': {e}"))?;
+                cli_overrides.push("idle_exit_secs".into());
             }
             "--secure-cookie" => {
                 secure_cookie = true;
+                cli_overrides.push("secure_cookie".into());
             }
             "--trusted-key" => {
                 trusted_keys.push(args.next().ok_or("--trusted-key requires a 64-char hex key")?);
@@ -87,6 +114,7 @@ fn parse_args() -> Result<Option<Config>, String> {
             "--mod-idle-secs" => {
                 let v = args.next().ok_or("--mod-idle-secs requires seconds")?;
                 mod_idle_secs = v.parse().map_err(|e| format!("invalid --mod-idle-secs '{v}': {e}"))?;
+                cli_overrides.push("mod_idle_secs".into());
             }
             #[cfg(feature = "tls")]
             "--tls-cert" => {
@@ -104,6 +132,8 @@ fn parse_args() -> Result<Option<Config>, String> {
         }
     }
 
+    #[allow(unused_mut)]
+    let mut tls_active = false;
     #[cfg(feature = "tls")]
     {
         if tls_cert.is_some() != tls_key.is_some() {
@@ -111,22 +141,29 @@ fn parse_args() -> Result<Option<Config>, String> {
         }
         if tls_cert.is_some() {
             secure_cookie = true;
+            tls_active = true;
         }
     }
 
-    Ok(Some(Config {
-        bind,
-        data_dir,
-        file_root,
-        idle_exit_secs,
-        secure_cookie,
-        #[cfg(feature = "tls")]
-        tls_cert,
-        #[cfg(feature = "tls")]
-        tls_key,
-        trusted_keys,
-        mod_idle_secs,
-    }))
+    Ok(Some((
+        Config {
+            bind,
+            data_dir,
+            file_root,
+            idle_exit_secs,
+            secure_cookie,
+            socket_activated: false,
+            tls_active,
+            cli_overrides,
+            #[cfg(feature = "tls")]
+            tls_cert,
+            #[cfg(feature = "tls")]
+            tls_key,
+            trusted_keys,
+            mod_idle_secs,
+        },
+        settings,
+    )))
 }
 
 #[cfg(unix)]
@@ -156,21 +193,17 @@ fn systemd_listener() -> std::io::Result<Option<std::net::TcpListener>> {
 }
 
 async fn wait_for_shutdown(state: AppState) {
-    let idle_secs = state.config.idle_exit_secs;
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {
             println!("Shutting down FerroHelm (signal received)…");
         }
         _ = async move {
-            if idle_secs == 0 {
-                std::future::pending::<()>().await;
-            } else {
-                loop {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    if state.is_idle_expired() {
-                        println!("No active clients for {idle_secs}s — exiting cleanly (zero idle).");
-                        break;
-                    }
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if state.is_idle_expired() {
+                    let secs = state.idle_exit_secs.load(Ordering::Relaxed);
+                    println!("No active clients for {secs}s — exiting cleanly (zero idle).");
+                    break;
                 }
             }
         } => {}
@@ -179,8 +212,8 @@ async fn wait_for_shutdown(state: AppState) {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let config = match parse_args() {
-        Ok(Some(c)) => c,
+    let (mut config, settings) = match parse_args() {
+        Ok(Some(pair)) => pair,
         Ok(None) => return,
         Err(msg) => {
             eprintln!("error: {msg}");
@@ -188,17 +221,10 @@ async fn main() {
         }
     };
 
-    let state = match AppState::new(config.clone()) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: failed to initialize state: {e}");
-            std::process::exit(1);
-        }
-    };
-
     let listener = match systemd_listener() {
         Ok(Some(std_l)) => {
             println!("FerroHelm: using systemd socket-activated listener.");
+            config.socket_activated = true;
             TcpListener::from_std(std_l).expect("convert systemd listener")
         }
         Ok(None) => TcpListener::bind(config.bind)
@@ -214,6 +240,16 @@ async fn main() {
     };
 
     let local_addr = listener.local_addr().unwrap_or(config.bind);
+    config.bind = local_addr;
+
+    let state = match AppState::new(config.clone(), settings) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: failed to initialize state: {e}");
+            std::process::exit(1);
+        }
+    };
+
     let mods = enabled_builtin_modules();
     let app = modules::build_router(state.clone());
 

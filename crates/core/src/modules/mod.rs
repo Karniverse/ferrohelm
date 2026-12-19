@@ -25,6 +25,7 @@ pub mod market;
 pub mod runner;
 #[cfg(feature = "mod-processes")]
 pub mod processes;
+pub mod settings;
 #[cfg(feature = "mod-terminal")]
 pub mod terminal;
 #[cfg(feature = "mod-vitals")]
@@ -38,6 +39,10 @@ struct SystemInfo {
     version: &'static str,
     protocol_version: u32,
     modules: Vec<&'static str>,
+    vitals_interval_ms: u64,
+    process_interval_ms: u64,
+    theme: String,
+    socket_activated: bool,
 }
 
 fn read_hostname() -> String {
@@ -61,7 +66,8 @@ fn read_hostname() -> String {
     "ferrohelm-node".to_string()
 }
 
-async fn system_info() -> Json<SystemInfo> {
+async fn system_info(State(state): State<AppState>) -> Json<SystemInfo> {
+    let s = state.settings_snapshot();
     Json(SystemInfo {
         hostname: read_hostname(),
         os: std::env::consts::OS,
@@ -69,6 +75,10 @@ async fn system_info() -> Json<SystemInfo> {
         version: env!("CARGO_PKG_VERSION"),
         protocol_version: PROTOCOL_VERSION,
         modules: enabled_builtin_modules(),
+        vitals_interval_ms: s.vitals_interval_ms,
+        process_interval_ms: s.process_interval_ms,
+        theme: s.theme,
+        socket_activated: state.config.socket_activated,
     })
 }
 
@@ -95,7 +105,9 @@ async fn track_activity(State(state): State<AppState>, req: Request, next: Next)
 
 pub fn build_router(state: AppState) -> Router {
     #[allow(unused_mut)]
-    let mut protected = Router::new().route("/system/info", get(system_info));
+    let mut protected = Router::new()
+        .route("/system/info", get(system_info))
+        .merge(settings::router());
 
     #[cfg(feature = "mod-vitals")]
     {

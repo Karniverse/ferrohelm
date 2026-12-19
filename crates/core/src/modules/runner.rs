@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -75,7 +76,7 @@ pub struct ModuleManager {
     modules_dir: PathBuf,
     keys_path: PathBuf,
     cli_keys: Vec<String>,
-    default_idle_secs: u64,
+    default_idle_secs: AtomicU64,
     running: Mutex<HashMap<String, Arc<Mutex<RunningChild>>>>,
     wake_reaper: Notify,
 }
@@ -121,10 +122,14 @@ impl ModuleManager {
             modules_dir,
             keys_path,
             cli_keys,
-            default_idle_secs,
+            default_idle_secs: AtomicU64::new(default_idle_secs),
             running: Mutex::new(HashMap::new()),
             wake_reaper: Notify::new(),
         })
+    }
+
+    pub fn set_default_idle_secs(&self, secs: u64) {
+        self.default_idle_secs.store(secs, Ordering::Relaxed);
     }
 
     pub fn persisted_keys(&self) -> Vec<String> {
@@ -210,7 +215,9 @@ impl ModuleManager {
                     })
                 })
                 .unwrap_or((false, None, None));
-            let idle_timeout_secs = m.idle_timeout_secs.unwrap_or(self.default_idle_secs);
+            let idle_timeout_secs = m
+                .idle_timeout_secs
+                .unwrap_or_else(|| self.default_idle_secs.load(Ordering::Relaxed));
             out.push(InstalledModuleStatus {
                 id: m.id,
                 name: m.name,
@@ -268,7 +275,9 @@ impl ModuleManager {
             stdout,
             next_id: 1,
             last_activity_ms: unix_ms(),
-            idle_timeout_secs: manifest.idle_timeout_secs.unwrap_or(self.default_idle_secs),
+            idle_timeout_secs: manifest
+                .idle_timeout_secs
+                .unwrap_or_else(|| self.default_idle_secs.load(Ordering::Relaxed)),
         };
 
         let hello = rc.rpc(

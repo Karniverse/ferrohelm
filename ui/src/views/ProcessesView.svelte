@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { apiFetch, fmtBytes } from '../lib/api.js';
 
+  let { intervalMs = 3000 } = $props();
+
   let procs = $state([]);
   let query = $state('');
   let sortKey = $state('memory_bytes');
@@ -58,12 +60,16 @@
     }
   }
 
-  onMount(() => {
-    load();
+  $effect(() => {
+    const ms = Math.max(1000, Number(intervalMs) || 3000);
     const timer = setInterval(() => {
       if (autoRefresh) load();
-    }, 3000);
+    }, ms);
     return () => clearInterval(timer);
+  });
+
+  onMount(() => {
+    load();
   });
 </script>
 
@@ -71,7 +77,7 @@
   <input class="input" style="max-width: 280px;" placeholder="Filter by name or PID…" bind:value={query} />
   <button class="btn" onclick={load} disabled={loading}>Refresh</button>
   <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer;">
-    <input type="checkbox" bind:checked={autoRefresh} /> Auto (3s)
+    <input type="checkbox" bind:checked={autoRefresh} /> Auto ({(Math.max(1000, Number(intervalMs) || 3000) / 1000).toFixed(1).replace(/\.0$/, '')}s)
   </label>
   <span class="badge mono" style="margin-left: auto;">{filtered.length} / {procs.length}</span>
 </div>

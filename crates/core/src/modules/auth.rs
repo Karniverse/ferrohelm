@@ -297,7 +297,11 @@ async fn setup(State(state): State<AppState>, Json(body): Json<CredsPayload>) ->
     .into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
-        set_session_cookie(&token, state.config.secure_cookie, false),
+        set_session_cookie(
+            &token,
+            state.secure_cookie.load(std::sync::atomic::Ordering::Relaxed),
+            false,
+        ),
     );
     resp
 }
@@ -356,7 +360,11 @@ async fn login(State(state): State<AppState>, Json(body): Json<CredsPayload>) ->
     .into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
-        set_session_cookie(&token, state.config.secure_cookie, false),
+        set_session_cookie(
+            &token,
+            state.secure_cookie.load(std::sync::atomic::Ordering::Relaxed),
+            false,
+        ),
     );
     resp
 }
@@ -371,7 +379,11 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
     resp.headers_mut().insert(
         header::SET_COOKIE,
-        set_session_cookie("", state.config.secure_cookie, true),
+        set_session_cookie(
+            "",
+            state.secure_cookie.load(std::sync::atomic::Ordering::Relaxed),
+            true,
+        ),
     );
     resp
 }

@@ -8,6 +8,7 @@
   import LogsView from './views/LogsView.svelte';
   import MarketView from './views/MarketView.svelte';
   import AuthView from './views/AuthView.svelte';
+  import SettingsView from './views/SettingsView.svelte';
   import ExternalModuleView from './views/ExternalModuleView.svelte';
 
   const navItems = [
@@ -18,12 +19,22 @@
     { id: 'logs', label: 'Logs', icon: 'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 5h6m-6 4h6m-6 4h4' },
     { id: 'market', label: 'Modules', icon: 'M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z' },
     { id: 'auth', label: 'Security', icon: 'M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7z' },
+    { id: 'settings', label: 'Settings', icon: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7.3 7.3 0 0 0-1.7-1L14.8 3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.6h4l.4-2.6c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z' },
   ];
 
   let loading = $state(true);
   let initialized = $state(true);
   let session = $state(null);
-  let sysMeta = $state({ hostname: 'host', os: '', arch: '', version: '0.1.0', modules: [] });
+  let sysMeta = $state({
+    hostname: 'host',
+    os: '',
+    arch: '',
+    version: '0.1.0',
+    modules: [],
+    vitals_interval_ms: 1500,
+    process_interval_ms: 3000,
+    theme: 'dark',
+  });
   let externalModules = $state([]);
   let activeTab = $state('vitals');
   let mobileMenu = $state(false);
@@ -37,7 +48,12 @@
   let authBusy = $state(false);
 
   const visibleNav = $derived(
-    navItems.filter((item) => sysMeta.modules.length === 0 || sysMeta.modules.includes(item.id)),
+    navItems.filter(
+      (item) =>
+        item.id === 'settings' ||
+        sysMeta.modules.length === 0 ||
+        sysMeta.modules.includes(item.id),
+    ),
   );
   const activeExternal = $derived(
     activeTab.startsWith('ext:')
@@ -91,10 +107,34 @@
   async function loadMeta() {
     const meta = await apiFetch('/api/system/info');
     sysMeta = meta;
-    if (meta.modules?.length && !meta.modules.includes(activeTab) && !activeTab.startsWith('ext:')) {
+    if (!localStorage.getItem('fh-theme') && meta.theme) {
+      if (meta.theme === 'system') {
+        const light = window.matchMedia('(prefers-color-scheme: light)').matches;
+        theme = light ? 'light' : 'dark';
+      } else {
+        theme = meta.theme;
+      }
+      document.documentElement.dataset.theme = theme;
+    }
+    if (
+      meta.modules?.length &&
+      activeTab !== 'settings' &&
+      !meta.modules.includes(activeTab) &&
+      !activeTab.startsWith('ext:')
+    ) {
       activeTab = meta.modules[0];
     }
     await loadExternalModules();
+  }
+
+  function onSettingsApplied(updated) {
+    sysMeta = {
+      ...sysMeta,
+      vitals_interval_ms: updated.vitals_interval_ms,
+      process_interval_ms: updated.process_interval_ms,
+      theme: updated.theme,
+    };
+    theme = document.documentElement.dataset.theme || theme;
   }
 
   async function handleAuthSubmit(e) {
@@ -281,7 +321,7 @@
         {#if activeTab === 'vitals'}
           <VitalsView onStatus={(s) => (sseStatus = s)} />
         {:else if activeTab === 'processes'}
-          <ProcessesView />
+          <ProcessesView intervalMs={sysMeta.process_interval_ms} />
         {:else if activeTab === 'files'}
           <FilesView />
         {:else if activeTab === 'terminal'}
@@ -292,6 +332,8 @@
           <MarketView onRefreshModules={loadExternalModules} onOpenModule={(id) => selectTab(`ext:${id}`)} />
         {:else if activeTab === 'auth'}
           <AuthView {session} onLogout={logout} />
+        {:else if activeTab === 'settings'}
+          <SettingsView onApplied={onSettingsApplied} />
         {:else if activeExternal}
           <ExternalModuleView mod={activeExternal} onRefreshModules={loadExternalModules} />
         {/if}

@@ -1,10 +1,11 @@
 //! Shared runtime state, config, audit ring buffer, and idle-exit tracking.
 
+use crate::modules::settings::AppSettings;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -18,6 +19,9 @@ pub struct Config {
     pub file_root: PathBuf,
     pub idle_exit_secs: u64,
     pub secure_cookie: bool,
+    pub socket_activated: bool,
+    pub tls_active: bool,
+    pub cli_overrides: Vec<String>,
     #[cfg(feature = "tls")]
     pub tls_cert: Option<PathBuf>,
     #[cfg(feature = "tls")]
@@ -43,6 +47,10 @@ pub struct AppState {
     pub active_requests: Arc<AtomicUsize>,
     pub active_streams: Arc<AtomicUsize>,
     pub last_activity_ms: Arc<AtomicU64>,
+    pub settings: Arc<Mutex<AppSettings>>,
+    pub vitals_interval_ms: Arc<AtomicU64>,
+    pub idle_exit_secs: Arc<AtomicU64>,
+    pub secure_cookie: Arc<AtomicBool>,
     #[cfg(feature = "mod-auth")]
     pub auth: Arc<crate::modules::auth::AuthStore>,
     #[cfg(feature = "mod-market")]
@@ -50,9 +58,12 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(config: Config) -> std::io::Result<Self> {
+    pub fn new(config: Config, settings: AppSettings) -> std::io::Result<Self> {
         std::fs::create_dir_all(&config.data_dir)?;
         let now = unix_ms();
+        let vitals_ms = settings.vitals_interval_ms;
+        let idle_secs = config.idle_exit_secs;
+        let sec_cookie = config.secure_cookie;
         #[cfg(feature = "mod-auth")]
         let auth = Arc::new(crate::modules::auth::AuthStore::load(&config.data_dir)?);
         #[cfg(feature = "mod-market")]
@@ -67,11 +78,36 @@ impl AppState {
             active_requests: Arc::new(AtomicUsize::new(0)),
             active_streams: Arc::new(AtomicUsize::new(0)),
             last_activity_ms: Arc::new(AtomicU64::new(now)),
+            settings: Arc::new(Mutex::new(settings)),
+            vitals_interval_ms: Arc::new(AtomicU64::new(vitals_ms)),
+            idle_exit_secs: Arc::new(AtomicU64::new(idle_secs)),
+            secure_cookie: Arc::new(AtomicBool::new(sec_cookie)),
             #[cfg(feature = "mod-auth")]
             auth,
             #[cfg(feature = "mod-market")]
             modules,
         })
+    }
+
+    pub fn settings_snapshot(&self) -> AppSettings {
+        self.settings
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn apply_live_settings(&self, s: &AppSettings) {
+        self.vitals_interval_ms
+            .store(s.vitals_interval_ms, Ordering::Relaxed);
+        self.idle_exit_secs
+            .store(s.idle_exit_secs, Ordering::Relaxed);
+        self.secure_cookie
+            .store(s.secure_cookie || self.config.tls_active, Ordering::Relaxed);
+        #[cfg(feature = "mod-market")]
+        self.modules.set_default_idle_secs(s.mod_idle_secs);
+        if let Ok(mut guard) = self.settings.lock() {
+            *guard = s.clone();
+        }
     }
 
     pub fn touch(&self) {
@@ -103,7 +139,8 @@ impl AppState {
     }
 
     pub fn is_idle_expired(&self) -> bool {
-        if self.config.idle_exit_secs == 0 {
+        let limit = self.idle_exit_secs.load(Ordering::Relaxed);
+        if limit == 0 {
             return false;
         }
         if self.active_requests.load(Ordering::Relaxed) > 0
@@ -112,7 +149,7 @@ impl AppState {
             return false;
         }
         let elapsed_ms = unix_ms().saturating_sub(self.last_activity_ms.load(Ordering::Relaxed));
-        elapsed_ms >= self.config.idle_exit_secs.saturating_mul(1000)
+        elapsed_ms >= limit.saturating_mul(1000)
     }
 }
 

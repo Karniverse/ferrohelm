@@ -154,11 +154,15 @@ async fn stream(
                 }
                 task_state.touch();
             }
-            for _ in 0..15 {
+            let wait_ms = task_state.vitals_interval_ms.load(Ordering::Relaxed).clamp(500, 30_000);
+            let mut waited = 0u64;
+            while waited < wait_ms {
                 if tx.is_closed() {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                let step = (wait_ms - waited).min(100);
+                std::thread::sleep(Duration::from_millis(step));
+                waited += step;
             }
         }
     });

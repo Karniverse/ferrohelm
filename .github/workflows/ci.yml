@@ -52,6 +52,7 @@ jobs:
   build-matrix:
     name: Release Build (${{ matrix.target }})
     needs: ui
+    if: github.event_name == 'pull_request'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
