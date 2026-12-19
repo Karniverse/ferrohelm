@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Socket-activated Linux privileged helper daemon for FerroHelm."
+
+[[bin]]
+name = "ferrohelm-helper"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

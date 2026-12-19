@@ -3,6 +3,7 @@
 //! Single-threaded Tokio runtime + persistent `settings.json` (with CLI overrides)
 //! + feature-flagged built-in modules + idle-exit watchdog + Linux `systemd` socket activation.
 
+mod helper_client;
 mod modules;
 mod state;
 mod static_ui;
@@ -37,6 +38,7 @@ fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
                      --secure-cookie       Force Secure cookie flag\n  \
                      --trusted-key <hex>   Trusted Ed25519 module pubkey (repeatable)\n  \
                      --mod-idle-secs <n>   Override default external module idle exit\n  \
+                     --helper-socket <p>   Linux helper Unix socket path\n  \
                      --tls-cert <pem>      TLS cert PEM (requires --features tls)\n  \
                      --tls-key <pem>       TLS private key PEM (requires --features tls)\n  \
                      --version             Print version and enabled modules",
@@ -78,6 +80,7 @@ fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
     let mut secure_cookie = settings.secure_cookie;
     let mut trusted_keys = Vec::new();
     let mut mod_idle_secs = settings.mod_idle_secs;
+    let mut helper_socket = ferrohelm_sdk::DEFAULT_HELPER_SOCKET.to_string();
     let mut cli_overrides = Vec::new();
     #[cfg(feature = "tls")]
     let mut tls_cert: Option<PathBuf> = None;
@@ -115,6 +118,9 @@ fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
                 let v = args.next().ok_or("--mod-idle-secs requires seconds")?;
                 mod_idle_secs = v.parse().map_err(|e| format!("invalid --mod-idle-secs '{v}': {e}"))?;
                 cli_overrides.push("mod_idle_secs".into());
+            }
+            "--helper-socket" => {
+                helper_socket = args.next().ok_or("--helper-socket requires a socket path")?;
             }
             #[cfg(feature = "tls")]
             "--tls-cert" => {
@@ -155,6 +161,7 @@ fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
             socket_activated: false,
             tls_active,
             cli_overrides,
+            helper_socket,
             #[cfg(feature = "tls")]
             tls_cert,
             #[cfg(feature = "tls")]

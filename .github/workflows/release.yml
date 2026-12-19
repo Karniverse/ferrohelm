@@ -145,6 +145,7 @@ jobs:
           OUT="release/$NAME"
           mkdir -p "$OUT/modules/mod-services"
           cp "target/${{ matrix.target }}/release/ferrohelm" "$OUT/"
+          cp "target/${{ matrix.target }}/release/ferrohelm-helper" "$OUT/"
           cp "target/${{ matrix.target }}/release/fh-sign" "$OUT/"
           cp "target/${{ matrix.target }}/release/ferrohelm-mod-services" "$OUT/modules/mod-services/"
           cp modules/mod-services/manifest.json modules/mod-services/ui.js "$OUT/modules/mod-services/"
@@ -152,8 +153,9 @@ jobs:
           cp -r deploy "$OUT/"
           tar -C release -czf "release/${NAME}.tar.gz" "$NAME"
           SIZE=$(du -h "$OUT/ferrohelm" | cut -f1)
+          HELP_SIZE=$(du -h "$OUT/ferrohelm-helper" | cut -f1)
           MOD_SIZE=$(du -h "$OUT/modules/mod-services/ferrohelm-mod-services" | cut -f1)
-          echo "### ${{ matrix.target }} — core \`$SIZE\`, mod-services \`$MOD_SIZE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\`, mod-services \`$MOD_SIZE\`" >> "$GITHUB_STEP_SUMMARY"
       - name: Package zip (Windows)
         if: ${{ !matrix.use_zig }}
         shell: pwsh
@@ -209,6 +211,7 @@ jobs:
 
           Each archive includes:
           - \`ferrohelm\` (core dashboard binary with embedded Svelte 5 UI + \`xterm.js\`)
+          - \`ferrohelm-helper\` (Linux socket-activated privileged helper daemon, allowlisted ops only)
           - \`fh-sign\` (Ed25519 module packager/signer CLI)
           - \`modules/mod-services/\` (binary + \`manifest.json\` + \`ui.js\`)
           - \`deploy/systemd/\` units (Linux archives)

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sdk",
     "crates/core",
+    "crates/helper",
     "crates/fh-sign",
     "modules/mod-services",
 ]

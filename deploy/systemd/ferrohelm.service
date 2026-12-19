@@ -2,17 +2,21 @@
 Description=FerroHelm Ultra-Light Server Dashboard
 Documentation=https://github.com/Karniverse/ferrohelm
 Requires=ferrohelm.socket
-After=network.target ferrohelm.socket
+Wants=ferrohelm-helper.socket
+After=network.target ferrohelm.socket ferrohelm-helper.socket
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/ferrohelm --data-dir /var/lib/ferrohelm --idle-exit 300
+User=ferrohelm
+Group=ferrohelm
+ExecStart=/usr/local/bin/ferrohelm --data-dir /var/lib/ferrohelm --helper-socket /run/ferrohelm/helper.sock --idle-exit 300
 StateDirectory=ferrohelm
 RuntimeDirectory=ferrohelm
+RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=2s
 
-# Hardening — adjust or run privileged ops through ferrohelm-helper (Phase 2).
+# Privilege isolation: web host runs unprivileged; privileged ops go via ferrohelm-helper.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

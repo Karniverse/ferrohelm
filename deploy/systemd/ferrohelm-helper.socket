@@ -1,0 +1,14 @@
+[Unit]
+Description=FerroHelm Privileged Helper Socket (zero-idle activation)
+Documentation=https://github.com/Karniverse/ferrohelm
+
+[Socket]
+ListenStream=/run/ferrohelm/helper.sock
+SocketUser=ferrohelm
+SocketGroup=ferrohelm
+SocketMode=0600
+DirectoryMode=0750
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

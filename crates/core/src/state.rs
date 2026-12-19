@@ -22,6 +22,7 @@ pub struct Config {
     pub socket_activated: bool,
     pub tls_active: bool,
     pub cli_overrides: Vec<String>,
+    pub helper_socket: String,
     #[cfg(feature = "tls")]
     pub tls_cert: Option<PathBuf>,
     #[cfg(feature = "tls")]

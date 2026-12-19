@@ -86,6 +86,20 @@ async fn health() -> impl IntoResponse {
     (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
 }
 
+async fn helper_status(State(state): State<AppState>) -> Json<crate::helper_client::HelperStatus> {
+    let sock = state.config.helper_socket.clone();
+    let status = tokio::task::spawn_blocking(move || crate::helper_client::probe_status(&sock))
+        .await
+        .unwrap_or_else(|e| crate::helper_client::HelperStatus {
+            supported: cfg!(unix),
+            available: false,
+            socket_path: state.config.helper_socket.clone(),
+            helper_version: None,
+            detail: format!("probe task error: {e}"),
+        });
+    Json(status)
+}
+
 struct RequestGuard(AppState);
 impl Drop for RequestGuard {
     fn drop(&mut self) {
@@ -107,6 +121,7 @@ pub fn build_router(state: AppState) -> Router {
     #[allow(unused_mut)]
     let mut protected = Router::new()
         .route("/system/info", get(system_info))
+        .route("/helper/status", get(helper_status))
         .merge(settings::router());
 
     #[cfg(feature = "mod-vitals")]

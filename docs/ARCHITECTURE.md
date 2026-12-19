@@ -62,7 +62,7 @@ Do **not** use UPX on memory-constrained systems, as UPX unpacks binaries into R
 
 - **Transport:**
   - External Tier 2 modules (`ferrohelm-mod-<id>`): **private `stdin`/`stdout` pipes** spawned per module by `ferrohelm-core` (zero socket-file races, zero stale files on crash, strictly private to the parent-child pair, identical on Linux and Windows).
-  - Persistent privileged helper (`ferrohelm-helper`, Phase 2C): Unix Domain Socket (`/run/ferrohelm.sock`, mode `0600`) on Linux.
+  - Persistent privileged helper (`ferrohelm-helper`, Phase 2C): Unix Domain Socket (`/run/ferrohelm/helper.sock`, `SocketUser=ferrohelm`, `SocketMode=0600`) on Linux.
 - **Framing:** 4-byte little-endian unsigned length prefix (`u32`, max payload `16 MiB` in Phase 0) followed by a UTF-8 JSON envelope in Phase 0/1 (swappable to MessagePack via framing version byte if profiling ever warrants it).
 - **Envelope:** `RpcRequest { id, method, params }` and `RpcResponse { id, result, error }`.
 - **Reserved core methods:** `core.hello`, `core.health`, `core.shutdown`, `core.invoke`.
