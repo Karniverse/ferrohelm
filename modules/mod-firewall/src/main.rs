@@ -17,7 +17,43 @@ fn find_bin(name: &str) -> String {
 }
 
 #[cfg(unix)]
+fn helper_firewall_list() -> Option<(String, String)> {
+    use ferrohelm_sdk::helper::HelperOp;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+    let sock_path = std::env::var("FH_HELPER_SOCKET").ok().filter(|s| !s.is_empty())?;
+    let mut stream = UnixStream::connect(&sock_path).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(6)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(6)));
+    let mut reader = stream.try_clone().ok()?;
+    let req = RpcRequest {
+        id: 1,
+        method: "helper.op".into(),
+        params: serde_json::to_value(HelperOp::FirewallList).ok()?,
+    };
+    encode_frame(&mut stream, &req).ok()?;
+    let resp: RpcResponse = decode_frame(&mut reader).ok()?;
+    let res = resp.result?;
+    let backend = res.get("backend").and_then(|v| v.as_str()).unwrap_or("helper").to_string();
+    let rules = res.get("rules").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    Some((format!("{backend} (via helper)"), rules))
+}
+
+#[cfg(unix)]
 fn firewall_status() -> Value {
+    let f2b_bin = find_bin("fail2ban-client");
+    let fail2ban = Command::new(f2b_bin)
+        .arg("status")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+
+    if let Some((source, rules)) = helper_firewall_list() {
+        return json!({ "source": source, "pid": std::process::id(), "profiles": [], "rules_text": rules, "fail2ban": fail2ban });
+    }
+
     let nft_bin = find_bin("nft");
     let ufw_bin = find_bin("ufw");
     let ipt_bin = find_bin("iptables");
@@ -53,14 +89,6 @@ fn firewall_status() -> Value {
         }
     };
 
-    let f2b_bin = find_bin("fail2ban-client");
-    let fail2ban = Command::new(f2b_bin)
-        .arg("status")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
     json!({ "source": backend, "pid": std::process::id(), "profiles": [], "rules_text": rules, "fail2ban": fail2ban })
 }
 

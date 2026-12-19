@@ -4,7 +4,7 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 
 > Built for low-RAM homelabs, single-board computers (`aarch64`), VPS nodes, and Windows servers—without Docker, Node runtimes, or heavy background daemons.
 
-**Status:** Phase 2 Complete (core + helper + registry fetcher + 4 external modules; terminal & Linux vitals fixes verified)
+**Status:** Phase 3A Complete — 12 crates, 7 built-in + 8 external modules, verified live on Debian 13 + browser (`16/16` views)
 
 ---
 
@@ -16,10 +16,9 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 | **Linux `x86_64-unknown-linux-musl` static (CI measured)** | **1.8 MB** (includes embedded Svelte 5 + `xterm.js`) |
 | **Windows `x86_64-pc-windows-msvc` core (`ferrohelm.exe`)** | **1.78 MB** (`1,826 KB`, incl. Ed25519 + runner + Settings + UI) |
 | **Linux privileged helper (`ferrohelm-helper`)** | **123 KB** (Windows stub; Linux `musl` built in CI) |
-| **External modules (`services` / `network` / `storage` / `firewall`)** | **265–280 KB** each (**135–142 KB** signed `.tar.gz` w/ `ui.js`) |
-| **Signing CLI (`fh-sign.exe`)** | **428.5 KB** |
-| **Windows idle / active WorkingSet (measured)** | **9.04 MB** idle · **10.68 MB** after install/spawn/stop |
-| **UI shell initial bundle (measured, gzipped)** | **36.5 KiB** JS + **2.4 KiB** CSS (`xterm` lazy-loads at 72.6 KiB) |
+| **Linux `musl` idle / active RSS (Debian 13 measured)** | **1.71 MB** idle · **2.56 MB** active (`ferrohelm-helper`: **428 KB** idle) |
+| **External modules (8 total, Debian 13 release)** | **364–412 KB** each (**192–216 KB** signed `.tar.gz` w/ `ui.js`) |
+| **UI shell initial bundle (measured, gzipped)** | **36.7 KiB** JS + **2.4 KiB** CSS (`xterm` lazy-loads at 72.6 KiB) |
 | **Linux idle RAM target** | **2–6 MB RSS** (**0 MB** w/ `systemd` `.socket`) |
 | **Unloaded downloadable module RAM** | **0 MB RSS** |
 
@@ -112,7 +111,8 @@ cargo build --release --target aarch64-unknown-linux-musl
 - [x] **Phase 2B — Module Engine & `mod-services` Proof:** Private `stdin`/`stdout` RPC runner (spawn on demand, idle reaper → `0 MB`), pure-Rust `.tar.gz` SHA-256 + Ed25519 verifier, `fh-sign` CLI, dynamic `/m/<id>/ui.js` loader, trusted-key API, and `modules/mod-services` (`systemd` / Windows SCM).
 - [x] **Phase 2C — Linux Privileged Helper:** `crates/sdk/src/helper.rs` (`HelperOp` allowlist) + `crates/helper` (`ferrohelm-helper`, `LISTEN_FDS`, atomic `.tmp`/`.bak` writes + validator rollback) + hardened `deploy/systemd/ferrohelm-helper.{socket,service}`.
 - [x] **Phase 2D — Registry Fetcher & 3 More OS Modules:** Zero-bloat HTTPS `index.json` fetcher (`curl --proto =https`), `mod-storage`, `mod-network` (w/ pure-Rust Wake-on-LAN), and `mod-firewall` (`265–278 KB` each), all bundled in rolling `beta` & `v*` releases.
-- [ ] **Phase 3 — Server Stack Modules:** `web-proxy`, `containers` (Podman/Docker), `shares`, `users`, `packages`, `scheduler`, `backups`.
+- [x] **Phase 3A — Core Daily-Driver Modules:** Capability-gated `FH_HELPER_SOCKET` wiring (`mod-firewall`, `mod-services`), **`mod-containers`** (pure-std Podman/Docker Unix socket client), **`mod-packages`** (`apt`/`dpkg`, `pacman`, `apk`, `rpm`, `winget`), **`mod-users`** (`/etc/passwd`, groups, SSH keys), and **`mod-scheduler`** (`systemd` timers, `cron`, Task Scheduler). Verified `16/16` views live on Debian 13 + browser.
+- [ ] **Phase 3B — Self-Hosting Stack:** `mod-web-proxy` (Nginx/Caddy + helper rollback), `mod-shares` (Samba/NFS/SMB), and `mod-backups` (`rclone`/`restic`/`borg`).
 - [ ] **Phase 4 — Observability & Multi-Node:** `metrics-history`, `alerts`, `databases`, `vms`, `tunnels`, and optional lightweight multi-node agent mode.
 
 ---

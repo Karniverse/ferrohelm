@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-containers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for Podman and Docker via native socket API."
+
+[[bin]]
+name = "ferrohelm-mod-containers"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

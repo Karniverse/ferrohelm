@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-users"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for inspecting local users, groups, sudoers, and SSH keys."
+
+[[bin]]
+name = "ferrohelm-mod-users"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

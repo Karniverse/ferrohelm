@@ -60,6 +60,9 @@
       ? externalModules.find((m) => `ext:${m.id}` === activeTab) || null
       : null,
   );
+  const activeExtId = $derived(activeExternal ? activeExternal.id : '');
+  const activeExtVersion = $derived(activeExternal ? activeExternal.version : '');
+  const activeExtEntry = $derived(activeExternal ? activeExternal.ui_entry || 'ui.js' : 'ui.js');
   const currentTitle = $derived(
     activeExternal
       ? activeExternal.name
@@ -94,10 +97,26 @@
     }
     try {
       const data = await apiFetch('/api/modules/installed');
-      externalModules = data.modules || [];
+      const next = data.modules || [];
+      const same =
+        next.length === externalModules.length &&
+        next.every((m, i) => {
+          const prev = externalModules[i];
+          return (
+            prev &&
+            prev.id === m.id &&
+            prev.version === m.version &&
+            prev.running === m.running &&
+            prev.pid === m.pid &&
+            prev.ui_entry === m.ui_entry
+          );
+        });
+      if (!same) {
+        externalModules = next;
+      }
       if (activeTab.startsWith('ext:')) {
         const id = activeTab.slice(4);
-        if (!externalModules.some((m) => m.id === id)) activeTab = 'market';
+        if (!next.some((m) => m.id === id)) activeTab = 'market';
       }
     } catch {
       // ignore if market endpoint unavailable
@@ -334,8 +353,13 @@
           <AuthView {session} onLogout={logout} />
         {:else if activeTab === 'settings'}
           <SettingsView onApplied={onSettingsApplied} />
-        {:else if activeExternal}
-          <ExternalModuleView mod={activeExternal} onRefreshModules={loadExternalModules} />
+        {:else if activeExtId}
+          <ExternalModuleView
+            modId={activeExtId}
+            modVersion={activeExtVersion}
+            uiEntry={activeExtEntry}
+            onRefreshModules={loadExternalModules}
+          />
         {/if}
       </main>
     </div>

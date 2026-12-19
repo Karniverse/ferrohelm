@@ -1,0 +1,15 @@
+{
+  "id": "containers",
+  "name": "Containers",
+  "version": "0.1.0",
+  "description": "Manage Podman (rootless/system) and Docker containers via native socket API (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "container_socket" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

@@ -1,0 +1,15 @@
+{
+  "id": "scheduler",
+  "name": "Scheduler",
+  "version": "0.1.0",
+  "description": "Inspect systemd timers, cron entries, and Windows scheduled tasks (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "fs_read", "path": "/etc/cron.d" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

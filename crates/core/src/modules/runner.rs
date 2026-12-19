@@ -7,7 +7,7 @@
 use crate::state::unix_ms;
 use ferrohelm_sdk::rpc::{RpcRequest, RpcResponse, decode_frame, encode_frame};
 use ferrohelm_sdk::verify::{hex_decode, safe_extract_tar_gz, verify_bundle_signature};
-use ferrohelm_sdk::{Arch, ModuleManifest, ModuleTier, PlatformOs};
+use ferrohelm_sdk::{Arch, Capability, ModuleManifest, ModuleTier, PlatformOs};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io;
@@ -77,6 +77,7 @@ pub struct ModuleManager {
     keys_path: PathBuf,
     cli_keys: Vec<String>,
     default_idle_secs: AtomicU64,
+    helper_socket: String,
     running: Mutex<HashMap<String, Arc<Mutex<RunningChild>>>>,
     wake_reaper: Notify,
 }
@@ -114,7 +115,12 @@ fn module_binary_name(id: &str) -> String {
 }
 
 impl ModuleManager {
-    pub fn new(data_dir: &Path, cli_keys: Vec<String>, default_idle_secs: u64) -> io::Result<Self> {
+    pub fn new(
+        data_dir: &Path,
+        cli_keys: Vec<String>,
+        default_idle_secs: u64,
+        helper_socket: String,
+    ) -> io::Result<Self> {
         let modules_dir = data_dir.join("modules");
         std::fs::create_dir_all(&modules_dir)?;
         let keys_path = data_dir.join("trusted_keys.json");
@@ -123,6 +129,7 @@ impl ModuleManager {
             keys_path,
             cli_keys,
             default_idle_secs: AtomicU64::new(default_idle_secs),
+            helper_socket,
             running: Mutex::new(HashMap::new()),
             wake_reaper: Notify::new(),
         })
@@ -252,11 +259,16 @@ impl ModuleManager {
             return Err(format!("module binary missing: {}", bin_path.display()));
         }
 
-        let mut child = Command::new(&bin_path)
-            .current_dir(&mod_dir)
+        let mut cmd = Command::new(&bin_path);
+        cmd.current_dir(&mod_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        // Only grant the privileged helper socket path to modules that explicitly declare SysPrivileged.
+        if manifest.capabilities.contains(&Capability::SysPrivileged) {
+            cmd.env("FH_HELPER_SOCKET", &self.helper_socket);
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn '{id}': {e}"))?;
 

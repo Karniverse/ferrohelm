@@ -21,6 +21,8 @@ struct ServiceRow {
 fn valid_service_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
+        && !name.starts_with('-')
+        && !name.contains("..")
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@' | b' '))
@@ -117,12 +119,42 @@ fn list_services() -> Result<(String, Vec<ServiceRow>), String> {
 
 #[cfg(unix)]
 fn control_service(name: &str, action: &str) -> Result<(), String> {
+    use ferrohelm_sdk::helper::{HelperOp, ServiceAction};
     let verb = match action {
-        "start" | "stop" | "restart" => action,
+        "start" => ServiceAction::Start,
+        "stop" => ServiceAction::Stop,
+        "restart" => ServiceAction::Restart,
         _ => return Err("unsupported action".into()),
     };
+    if let Ok(sock_path) = std::env::var("FH_HELPER_SOCKET") {
+        if !sock_path.is_empty() {
+            if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&sock_path) {
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+                if let Ok(mut reader) = stream.try_clone() {
+                    let req = RpcRequest {
+                        id: 1,
+                        method: "helper.op".into(),
+                        params: serde_json::to_value(HelperOp::SystemdAction {
+                            unit: name.to_string(),
+                            action: verb,
+                        })
+                        .map_err(|e| e.to_string())?,
+                    };
+                    if encode_frame(&mut stream, &req).is_ok() {
+                        if let Ok(resp) = decode_frame::<RpcResponse, _>(&mut reader) {
+                            return match resp.error {
+                                None => Ok(()),
+                                Some(e) => Err(e.message),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
     let out = Command::new("systemctl")
-        .args([verb, name])
+        .args([verb.as_systemctl_verb(), name])
         .output()
         .map_err(|e| format!("systemctl exec failed: {e}"))?;
     if out.status.success() {

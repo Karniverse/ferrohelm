@@ -72,6 +72,7 @@ impl AppState {
             &config.data_dir,
             config.trusted_keys.clone(),
             config.mod_idle_secs,
+            config.helper_socket.clone(),
         )?);
         Ok(Self {
             config: Arc::new(config),

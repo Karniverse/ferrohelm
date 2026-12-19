@@ -9,6 +9,10 @@ members = [
     "modules/mod-storage",
     "modules/mod-network",
     "modules/mod-firewall",
+    "modules/mod-containers",
+    "modules/mod-packages",
+    "modules/mod-users",
+    "modules/mod-scheduler",
 ]
 
 [workspace.package]
