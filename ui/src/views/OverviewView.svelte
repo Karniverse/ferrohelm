@@ -1,23 +1,53 @@
 <script>
   import { onMount } from 'svelte';
-  import { apiFetch, fmtDateTime, fmtUptime } from '../lib/api.js';
+  import { apiFetch, fmtBytes, fmtDateTime, fmtUptime } from '../lib/api.js';
 
   let { onNavigate = () => {}, onOpenPalette = () => {} } = $props();
 
   let doctor = $state({ score: 0, checks: [] });
   let diag = $state(null);
+  let specs = $state(null);
   let sockets = $state([]);
   let audit = $state([]);
   let socketFilter = $state('');
   let loading = $state(true);
   let err = $state('');
 
+  const WELL_KNOWN_PORTS = {
+    22: { label: 'SSH', tone: 'warn' },
+    53: { label: 'DNS', tone: 'info' },
+    80: { label: 'HTTP', tone: 'ok' },
+    443: { label: 'HTTPS', tone: 'ok' },
+    445: { label: 'SMB', tone: 'info' },
+    2049: { label: 'NFS', tone: 'info' },
+    3306: { label: 'MySQL', tone: 'accent' },
+    5432: { label: 'Postgres', tone: 'accent' },
+    6379: { label: 'Redis', tone: 'err' },
+    9090: { label: 'FerroHelm', tone: 'accent' },
+    19130: { label: 'FerroHelm', tone: 'accent' },
+  };
+
+  function portBadge(port) {
+    return WELL_KNOWN_PORTS[Number(port)] || null;
+  }
+
+  function shortCpu(model) {
+    if (!model) return '';
+    return model
+      .replace(/\(R\)|\(TM\)|CPU|Processor|with Radeon.*$/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 34);
+  }
+
   const filteredSockets = $derived(
     socketFilter.trim()
       ? sockets.filter((s) => {
           const q = socketFilter.toLowerCase();
+          const tag = portBadge(s.port)?.label?.toLowerCase() || '';
           return (
             String(s.port).includes(q) ||
+            tag.includes(q) ||
             (s.proto || '').toLowerCase().includes(q) ||
             (s.addr || '').toLowerCase().includes(q) ||
             (s.process || '').toLowerCase().includes(q)
@@ -32,20 +62,31 @@
     doctor.score >= 85 ? 'var(--ok)' : doctor.score >= 65 ? 'var(--warn)' : 'var(--err)',
   );
 
+  const quickJumps = [
+    { id: 'specs', title: 'System Specs', sub: 'DMI, CPU, NVMe, NICs' },
+    { id: 'vitals', title: 'Live Vitals', sub: 'Smooth real-time charts' },
+    { id: 'fleet', title: 'Fleet Watch', sub: 'Multi-node pull hub' },
+    { id: 'terminal', title: 'Terminal', sub: 'Direct PTY console' },
+    { id: 'files', title: 'Files', sub: 'Time-Machine .bak diff' },
+    { id: 'market', title: 'Modules', sub: 'Signed .tar.gz bundles' },
+  ];
+
   async function loadAll() {
     loading = true;
     err = '';
     try {
-      const [docRes, diagRes, sockRes, audRes] = await Promise.all([
+      const [docRes, diagRes, sockRes, audRes, specsRes] = await Promise.all([
         apiFetch('/api/system/doctor'),
         apiFetch('/api/system/diagnostics'),
         apiFetch('/api/system/sockets'),
         apiFetch('/api/auth/audit').catch(() => ({ events: [] })),
+        apiFetch('/api/system/specs').catch(() => null),
       ]);
       doctor = docRes;
       diag = diagRes;
       sockets = sockRes.sockets || [];
       audit = (audRes.events || []).slice(0, 8);
+      specs = specsRes;
     } catch (e) {
       err = e.message;
     } finally {
@@ -58,6 +99,7 @@
 
 <div class="toolbar">
   <button class="btn sm" onclick={loadAll} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
+  <button class="btn sm" onclick={() => onNavigate('specs')}>System Specs</button>
   <button class="btn sm" onclick={() => onNavigate('vitals')}>Live Vitals</button>
   <button class="btn sm" onclick={() => onNavigate('terminal')}>Terminal</button>
   <button class="btn sm" onclick={onOpenPalette}>Search <span class="kbd">Ctrl+K</span></button>
@@ -69,6 +111,40 @@
 </div>
 
 {#if err}<div class="alert err">{err}</div>{/if}
+
+{#if specs?.os}
+  <div class="spec-strip">
+    <span class="spec-chip"><strong>{specs.os.hostname || 'host'}</strong> · {specs.os.pretty_name || specs.os.id}</span>
+    {#if specs.os.kernel}
+      <span class="spec-chip mono">kernel <strong>{specs.os.kernel}</strong></span>
+    {/if}
+    {#if specs.os.arch}
+      <span class="spec-chip mono">{specs.os.arch}</span>
+    {/if}
+    {#if specs.cpu?.model || specs.cpu?.logical_threads}
+      <span class="spec-chip">
+        <strong>{shortCpu(specs.cpu?.model) || 'CPU'}</strong>
+        {#if specs.cpu?.logical_threads}({specs.cpu.physical_cores || '?'}c/{specs.cpu.logical_threads}t){/if}
+      </span>
+    {/if}
+    {#if specs.memory?.total_bytes}
+      <span class="spec-chip mono">RAM <strong>{fmtBytes(specs.memory.total_bytes)}</strong></span>
+    {/if}
+    {#if specs.hardware?.product}
+      <span class="spec-chip">{specs.hardware.vendor ? `${specs.hardware.vendor} ` : ''}{specs.hardware.product}</span>
+    {/if}
+    <button class="btn ghost sm" style="margin-left: auto;" onclick={() => onNavigate('specs')}>Full Inventory →</button>
+  </div>
+{/if}
+
+<div class="quick-grid">
+  {#each quickJumps as q (q.id)}
+    <button class="quick-card" onclick={() => onNavigate(q.id)}>
+      <span class="quick-title">{q.title}</span>
+      <span class="quick-sub">{q.sub}</span>
+    </button>
+  {/each}
+</div>
 
 <div class="grid grid-4" style="margin-bottom: 14px;">
   <div class="card" style="display: flex; align-items: center; gap: 14px;">
@@ -105,7 +181,7 @@
     </div>
     <div class="metric-val">{diag ? fmtUptime(diag.uptime_ms / 1000) : '—'}</div>
     <div class="metric-sub mono">
-      {diag ? `pid ${diag.pid} · ${diag.threads} thr · ${diag.external_running}/${diag.external_installed} mods` : 'Loading…'}
+      {diag ? `pid ${diag.pid} · ${diag.threads}t · ${diag.external_running}/${diag.external_installed} mods` : 'Loading…'}
     </div>
   </div>
 
@@ -210,7 +286,12 @@
             <tr>
               <td class="mono"><span class="badge">{s.proto}</span></td>
               <td class="mono" style="font-size: 12px;">{s.addr}</td>
-              <td class="mono"><strong>{s.port}</strong></td>
+              <td class="mono">
+                <strong>{s.port}</strong>
+                {#if portBadge(s.port)}
+                  <span class={`badge ${portBadge(s.port).tone}`} style="margin-left: 6px;">{portBadge(s.port).label}</span>
+                {/if}
+              </td>
               <td class="mono" style="color: var(--text-muted);">{s.pid ?? '—'}</td>
               <td class="mono" style="font-size: 12px;">{s.process || '—'}</td>
             </tr>

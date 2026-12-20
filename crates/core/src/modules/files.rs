@@ -419,11 +419,109 @@ async fn download_file(State(state): State<AppState>, Query(q): Query<PathQuery>
     }
 }
 
+fn simple_line_diff(old_text: &str, new_text: &str) -> Vec<serde_json::Value> {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+    let mut out = Vec::new();
+    let max_len = old_lines.len().max(new_lines.len()).min(400);
+    for i in 0..max_len {
+        match (old_lines.get(i), new_lines.get(i)) {
+            (Some(o), Some(n)) if o == n => out.push(serde_json::json!({ "op": "eq", "line": i + 1, "text": o })),
+            (o, n) => {
+                if let Some(ov) = o {
+                    out.push(serde_json::json!({ "op": "del", "line": i + 1, "text": ov }));
+                }
+                if let Some(nv) = n {
+                    out.push(serde_json::json!({ "op": "add", "line": i + 1, "text": nv }));
+                }
+            }
+        }
+    }
+    out
+}
+
+async fn diff_backup(State(state): State<AppState>, Query(q): Query<PathQuery>) -> Response {
+    let target = match resolve_inside_root(&state.config.file_root, q.path.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return err(StatusCode::FORBIDDEN, m),
+    };
+    if !target.is_file() {
+        return err(StatusCode::NOT_FOUND, "file not found");
+    }
+    let bak = target.with_file_name(format!(
+        "{}.bak",
+        target.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let bak_ok = std::fs::symlink_metadata(&bak)
+        .map(|m| m.is_file() && !m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !bak_ok {
+        return err(StatusCode::NOT_FOUND, "no .bak snapshot found for this file");
+    }
+    let (Ok(cur), Ok(old)) = (tokio::fs::read_to_string(&target).await, tokio::fs::read_to_string(&bak).await) else {
+        return err(StatusCode::BAD_REQUEST, "file or backup is not valid UTF-8 text");
+    };
+    let diff = simple_line_diff(&old, &cur);
+    let changed = diff.iter().filter(|r| r["op"] != "eq").count();
+    Json(serde_json::json!({
+        "path": display_path(&target),
+        "backup": display_path(&bak),
+        "changed_lines": changed,
+        "lines": diff,
+    }))
+    .into_response()
+}
+
+async fn restore_backup(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Json(body): Json<PathQuery>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Operator) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
+    let target = match resolve_inside_root(&state.config.file_root, body.path.as_deref()) {
+        Ok(p) => p,
+        Err(m) => return err(StatusCode::FORBIDDEN, m),
+    };
+    let bak = target.with_file_name(format!(
+        "{}.bak",
+        target.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let bak_ok = std::fs::symlink_metadata(&bak)
+        .map(|m| m.is_file() && !m.file_type().is_symlink())
+        .unwrap_or(false);
+    if !bak_ok {
+        return err(StatusCode::NOT_FOUND, "no .bak snapshot found for this file");
+    }
+    let bak_bytes = match tokio::fs::read(&bak).await {
+        Ok(b) => b,
+        Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("read backup failed: {e}")),
+    };
+    let target_w = target.clone();
+    match tokio::task::spawn_blocking(move || write_no_follow(&target_w, &bak_bytes)).await {
+        Ok(Ok(())) => {
+            state.record_audit(&actor, "files.restore", format!("Restored {} from .bak", display_path(&target)));
+            Json(serde_json::json!({ "ok": true, "path": display_path(&target) })).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::FORBIDDEN, format!("restore failed: {e}")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("restore task error: {e}")),
+    }
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/files/list", get(list_dir))
         .route("/files/read", get(read_file))
         .route("/files/write", post(write_file))
+        .route("/files/diff", get(diff_backup))
+        .route("/files/restore", post(restore_backup))
         .route("/files/mkdir", post(mkdir))
         .route("/files/delete", delete(delete_entry))
         .route("/files/download", get(download_file))

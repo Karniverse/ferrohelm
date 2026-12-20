@@ -21,6 +21,7 @@ yarn-debug.log*
 
 # Module build outputs & signed release bundles
 /dist/
+/dist-modules/
 /modules-dist/
 *.tar.zst
 *.sig

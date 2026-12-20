@@ -174,10 +174,35 @@ req("GET", "/api/auth/status")
 _, setup, _ = req("POST", "/api/auth/setup", {"username": "admin", "password": PASS})
 csrf = setup.get("csrf_token", "") if isinstance(setup, dict) else ""
 
+# 1b. Pre-gzipped UI check (gzip accepted vs identity fallback)
+import gzip as _gzip
+r_gz = urllib.request.Request(BASE + "/", headers={"Accept-Encoding": "gzip"})
+with anon_op.open(r_gz, timeout=10) if "anon_op" in dir() else urllib.request.urlopen(r_gz, timeout=10) as resp:
+    gz_hdrs = {k.lower(): v for k, v in resp.headers.items()}
+    gz_raw = resp.read()
+ok_gz = (gz_hdrs.get("content-encoding") == "gzip" and "accept-encoding" in gz_hdrs.get("vary", "").lower() and b"<html" in _gzip.decompress(gz_raw).lower())
+passed += 1 if ok_gz else 0
+failed += 0 if ok_gz else 1
+print(f"[{'PASS' if ok_gz else 'FAIL'}] GET / (Accept-Encoding: gzip) -> {len(gz_raw)}B gz, enc={gz_hdrs.get('content-encoding')}, etag={gz_hdrs.get('etag')}")
+
+r_raw = urllib.request.Request(BASE + "/", headers={"Accept-Encoding": "identity"})
+with urllib.request.urlopen(r_raw, timeout=10) as resp:
+    raw_hdrs = {k.lower(): v for k, v in resp.headers.items()}
+    raw_body = resp.read()
+ok_raw = ("content-encoding" not in raw_hdrs and b"<html" in raw_body.lower())
+passed += 1 if ok_raw else 0
+failed += 0 if ok_raw else 1
+print(f"[{'PASS' if ok_raw else 'FAIL'}] GET / (Accept-Encoding: identity) -> {len(raw_body)}B plain, enc={raw_hdrs.get('content-encoding')}, etag={raw_hdrs.get('etag')}")
+
 # 2. Core + new enterprise system endpoints
 req("GET", "/api/auth/status")
 req("GET", "/api/system/info")
 req("GET", "/api/system/doctor")
+_, specs_res, _ = req("GET", "/api/system/specs")
+ok_specs = isinstance(specs_res, dict) and all(k in specs_res for k in ("os", "hardware", "cpu", "memory", "storage", "network", "security"))
+passed += 1 if ok_specs else 0
+failed += 0 if ok_specs else 1
+print(f"[{'PASS' if ok_specs else 'FAIL'}] SPECS inventory keys -> os={specs_res.get('os',{}).get('pretty_name') if isinstance(specs_res, dict) else 'err'}")
 req("GET", "/api/system/sockets")
 req("GET", "/api/system/diagnostics")
 req("GET", "/api/system/support-bundle")
@@ -185,6 +210,22 @@ req("GET", "/api/vitals/snapshot")
 req("GET", "/api/processes")
 req("POST", "/api/processes/1/kill", expect=400)
 req("GET", "/api/files/list?path=")
+# Config Time-Machine diff & restore roundtrip on temp file
+tm_path = f"{LIVE_DIR}/tm-test.conf"
+with open(tm_path, "w") as f:
+    f.write("port=8080\nmode=prod\n")
+req("POST", "/api/files/write", {"path": tm_path, "content": "port=9090\nmode=prod\n"})
+_, diff_res, _ = req("GET", f"/api/files/diff?path={tm_path}")
+ok_diff = isinstance(diff_res, dict) and diff_res.get("changed_lines", 0) > 0
+passed += 1 if ok_diff else 0
+failed += 0 if ok_diff else 1
+print(f"[{'PASS' if ok_diff else 'FAIL'}] FILES diff .bak -> changed_lines={diff_res.get('changed_lines') if isinstance(diff_res, dict) else 'err'}")
+req("POST", "/api/files/restore", {"path": tm_path})
+_, read_back, _ = req("GET", f"/api/files/read?path={tm_path}")
+ok_rest = isinstance(read_back, dict) and "port=8080" in read_back.get("content", "")
+passed += 1 if ok_rest else 0
+failed += 0 if ok_rest else 1
+print(f"[{'PASS' if ok_rest else 'FAIL'}] FILES restore .bak -> restored v1")
 req("GET", "/api/logs?limit=10")
 req("GET", "/api/settings")
 req("GET", "/api/helper/status")
@@ -199,6 +240,7 @@ vcsrf = vlog.get("csrf_token", "") if isinstance(vlog, dict) else ""
 req("GET", "/api/vitals/snapshot", use_opener=viewer_op, use_csrf=vcsrf, expect=200)
 req("POST", "/api/settings", {"bind_host":"127.0.0.1","port":19130,"file_root":LIVE_DIR,"vitals_interval_ms":1500,"process_interval_ms":3000,"idle_exit_secs":0,"mod_idle_secs":60,"secure_cookie":False,"theme":"dark","registry_url":""}, use_opener=viewer_op, use_csrf=vcsrf, expect=403)
 req("POST", "/api/files/mkdir", {"parent": LIVE_DIR, "name": "forbidden"}, use_opener=viewer_op, use_csrf=vcsrf, expect=403)
+req("POST", "/api/fleet/peers", {"name": "deny", "url": BASE, "token": "fh_x"}, use_opener=viewer_op, use_csrf=vcsrf, expect=403)
 req("POST", "/api/processes/999999/kill", use_opener=viewer_op, use_csrf=vcsrf, expect=403)
 req("GET", "/api/auth/users", use_opener=viewer_op, use_csrf=vcsrf, expect=403)
 
@@ -206,6 +248,17 @@ _, tok_res, _ = req("POST", "/api/auth/tokens", {"name": "ci-probe", "role": "vi
 raw_tok = tok_res.get("token", "") if isinstance(tok_res, dict) else ""
 anon_op = urllib.request.build_opener()
 req("GET", "/api/system/doctor", headers={"Authorization": f"Bearer {raw_tok}"}, use_opener=anon_op, use_csrf="")
+# Fleet Watch pull hub self-test using minted viewer Bearer token
+req("GET", "/api/fleet/peers")
+req("POST", "/api/fleet/peers", {"name": "bad", "url": "file:///etc/passwd", "token": "fh_x"}, expect=400)
+_, peer_res, _ = req("POST", "/api/fleet/peers", {"name": "self-node", "url": BASE, "token": raw_tok})
+_, poll_res, _ = req("GET", "/api/fleet/poll")
+ok_fleet = isinstance(poll_res, dict) and any(n.get("online") is True for n in poll_res.get("nodes", []))
+passed += 1 if ok_fleet else 0
+failed += 0 if ok_fleet else 1
+print(f"[{'PASS' if ok_fleet else 'FAIL'}] FLEET poll self-node -> {str(poll_res)[:110]}")
+if isinstance(peer_res, dict) and peer_res.get("id"):
+    req("DELETE", f"/api/fleet/peers/{peer_res['id']}")
 req("GET", "/api/auth/sessions")
 req("GET", "/api/auth/audit/verify")
 req("GET", "/api/auth/audit/export?format=json")

@@ -17,6 +17,7 @@ use std::sync::atomic::Ordering;
 pub mod auth;
 #[cfg(feature = "mod-files")]
 pub mod files;
+pub mod fleet;
 #[cfg(feature = "mod-logs")]
 pub mod logs;
 #[cfg(feature = "mod-market")]
@@ -129,6 +130,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/system/info", get(system_info))
         .route("/helper/status", get(helper_status))
         .merge(system_ops::router())
+        .merge(fleet::router())
         .merge(settings::router());
 
     #[cfg(feature = "mod-vitals")]

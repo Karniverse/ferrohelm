@@ -239,6 +239,15 @@ pub fn build_tar_gz(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     Ok(gz_buf)
 }
 
+/// Decompresses a small gzip payload (used as fallback for pre-gzipped embedded UI assets).
+pub fn gunzip_bytes(data: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let dec = GzDecoder::new(data);
+    let mut out = Vec::new();
+    dec.take(4 * 1024 * 1024).read_to_end(&mut out).ok()?;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

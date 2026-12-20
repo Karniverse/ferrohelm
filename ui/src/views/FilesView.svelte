@@ -9,6 +9,7 @@
   let msg = $state('');
   let loading = $state(false);
   let editing = $state(null); // { path, content, saving }
+  let diffView = $state(null); // { path, backup, changed_lines, lines }
   let showMkdir = $state(false);
   let newDirName = $state('');
   let pendingDelete = $state(null);
@@ -41,6 +42,31 @@
     try {
       const data = await apiFetch(`/api/files/read?path=${encodeURIComponent(entry.path)}`);
       editing = { path: data.path, content: data.content, saving: false };
+    } catch (e) {
+      err = e.message;
+    }
+  }
+
+  async function showDiff(path) {
+    err = '';
+    msg = '';
+    try {
+      diffView = await apiFetch(`/api/files/diff?path=${encodeURIComponent(path)}`);
+    } catch (e) {
+      err = e.message;
+    }
+  }
+
+  async function restoreBak(path) {
+    err = '';
+    msg = '';
+    try {
+      await apiFetch('/api/files/restore', { method: 'POST', json: { path } });
+      msg = `Restored ${path} from .bak snapshot.`;
+      diffView = null;
+      const data = await apiFetch(`/api/files/read?path=${encodeURIComponent(path)}`);
+      editing = { path: data.path, content: data.content, saving: false };
+      openDir(currentPath);
     } catch (e) {
       err = e.message;
     }
@@ -163,12 +189,25 @@
     <div class="card-head">
       <span class="mono" style="font-size: 12.5px; word-break: break-all;">{editing.path}</span>
       <div style="display: flex; gap: 6px;">
+        <button class="btn sm" onclick={() => showDiff(editing.path)}>Diff .bak</button>
         <button class="btn sm primary" onclick={saveFile} disabled={editing.saving}>
           {editing.saving ? 'Saving…' : 'Save (.bak backup)'}
         </button>
-        <button class="btn sm" onclick={() => (editing = null)}>Close</button>
+        <button class="btn sm" onclick={() => { editing = null; diffView = null; }}>Close</button>
       </div>
     </div>
+    {#if diffView}
+      <div style="background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px; margin-bottom: 10px; max-height: 220px; overflow: auto;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11.5px;">
+          <span class="mono">Time-Machine diff ({diffView.changed_lines} changed line(s))</span>
+          <div style="display:flex;gap:6px;">
+            <button class="btn danger sm" onclick={() => restoreBak(diffView.path)}>Restore .bak</button>
+            <button class="btn ghost sm" onclick={() => (diffView = null)}>Hide</button>
+          </div>
+        </div>
+        <pre class="mono" style="margin:0;font-size:11.5px;line-height:1.45;">{#each diffView.lines as l}<span style={`display:block;padding:0 4px;background:${l.op === 'add' ? 'var(--ok-soft)' : l.op === 'del' ? 'var(--err-soft)' : 'transparent'};color:${l.op === 'add' ? 'var(--ok)' : l.op === 'del' ? 'var(--err)' : 'var(--text-muted)'};`}>{l.op === 'add' ? '+' : l.op === 'del' ? '-' : ' '} {String(l.line).padStart(3, ' ')} │ {l.text}</span>{/each}</pre>
+      </div>
+    {/if}
     <textarea class="textarea" rows="18" bind:value={editing.content} spellcheck="false"></textarea>
   </div>
 {/if}

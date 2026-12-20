@@ -2,6 +2,8 @@
   import { onMount } from 'svelte';
   import { apiFetch, setCsrfToken } from './lib/api.js';
   import OverviewView from './views/OverviewView.svelte';
+  import SpecsView from './views/SpecsView.svelte';
+  import FleetView from './views/FleetView.svelte';
   import VitalsView from './views/VitalsView.svelte';
   import ProcessesView from './views/ProcessesView.svelte';
   import FilesView from './views/FilesView.svelte';
@@ -18,6 +20,8 @@
       label: 'Overview',
       items: [
         { id: 'overview', label: 'Home & Doctor', icon: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z' },
+        { id: 'specs', label: 'System Specs', icon: 'M4 5h16v14H4zM8 9h8M8 13h5M8 17h3' },
+        { id: 'fleet', label: 'Fleet Watch', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-7.5 10h15M12 2a14 14 0 0 1 0 20M12 2a14 14 0 0 0 0 20' },
       ],
     },
     {
@@ -80,7 +84,7 @@
   }
 
   function isNavVisible(item) {
-    if (item.id === 'overview' || item.id === 'settings') return true;
+    if (item.id === 'overview' || item.id === 'specs' || item.id === 'fleet' || item.id === 'settings') return true;
     if (item.adminOnly && session?.role && session.role !== 'admin') return false;
     return sysMeta.modules.length === 0 || sysMeta.modules.includes(item.id);
   }
@@ -189,6 +193,8 @@
     }
     if (
       activeTab !== 'overview' &&
+      activeTab !== 'specs' &&
+      activeTab !== 'fleet' &&
       activeTab !== 'settings' &&
       !activeTab.startsWith('ext:') &&
       meta.modules?.length &&
@@ -307,10 +313,16 @@
         mobileMenu = false;
       }
     };
+    const mq = window.matchMedia('(max-width: 760px)');
+    const onMq = () => {
+      mobileMenu = false;
+    };
+    mq.addEventListener('change', onMq);
     window.addEventListener('fh:unauthorized', onUnauth);
     window.addEventListener('hashchange', onHash);
     window.addEventListener('keydown', onKey);
     return () => {
+      mq.removeEventListener('change', onMq);
       window.removeEventListener('fh:unauthorized', onUnauth);
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('keydown', onKey);
@@ -479,6 +491,10 @@
       <main class="content" class:flush={activeTab === 'terminal'}>
         {#if activeTab === 'overview'}
           <OverviewView onNavigate={selectTab} onOpenPalette={() => (paletteOpen = true)} />
+        {:else if activeTab === 'specs'}
+          <SpecsView />
+        {:else if activeTab === 'fleet'}
+          <FleetView {session} />
         {:else if activeTab === 'vitals'}
           <VitalsView onStatus={(s) => (sseStatus = s)} intervalMs={sysMeta.vitals_interval_ms} />
         {:else if activeTab === 'processes'}

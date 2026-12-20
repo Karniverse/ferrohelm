@@ -6,6 +6,7 @@ export function mount(container, ctx) {
   let lastData = null;
   let confirmReset = false;
   let busy = false;
+  let chartCleanups = [];
 
   const esc = (s) =>
     String(s ?? '')
@@ -21,7 +22,7 @@ export function mount(container, ctx) {
 
   function fmtShortTime(ts) {
     if (!ts) return '';
-    return new Date(Number(ts) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return new Date(Number(ts) * 1000).toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit' });
   }
 
   function fmtBytes(n) {
@@ -30,68 +31,153 @@ export function mount(container, ctx) {
     return `${(v / 1024).toFixed(1)} KB`;
   }
 
-  function buildSparkline(samples, seriesList, maxFixed) {
-    const w = 360;
-    const h = 88;
-    const padX = 6;
-    const padY = 8;
-    if (!samples.length) {
-      return `<div class="empty" style="padding:26px 8px;">No samples in selected range. Click "Record Sample Now".</div>`;
+  function cssVar(name, fb) {
+    return getComputedStyle(container).getPropertyValue(name).trim() || fb;
+  }
+
+  function niceCeil(val) {
+    if (!Number.isFinite(val) || val <= 0) return 1;
+    const exp = Math.floor(Math.log10(val));
+    const base = 10 ** exp;
+    const f = val / base;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * base;
+  }
+
+  function rgba(hex, a) {
+    const c = hex.trim();
+    if (c.startsWith('#')) {
+      const r = c.slice(1);
+      const full = r.length === 3 ? r.split('').map((x) => x + x).join('') : r;
+      return `rgba(${parseInt(full.slice(0, 2), 16)},${parseInt(full.slice(2, 4), 16)},${parseInt(full.slice(4, 6), 16)},${a})`;
     }
-    let maxVal = maxFixed ?? 0;
-    if (maxFixed == null) {
-      for (const s of samples) {
-        for (const sr of seriesList) {
-          const val = Number(s[sr.key] ?? 0);
-          if (val > maxVal) maxVal = val;
-        }
+    return `rgba(224,122,63,${a})`;
+  }
+
+  function drawMonotone(c, pts) {
+    const n = pts.length;
+    if (n === 1) { c.moveTo(pts[0].x, pts[0].y); return; }
+    const dx = [], m = [];
+    for (let i = 0; i < n - 1; i++) {
+      dx.push(Math.max(pts[i + 1].x - pts[i].x, 0.001));
+      m.push((pts[i + 1].y - pts[i].y) / dx[i]);
+    }
+    const t = new Array(n);
+    t[0] = m[0]; t[n - 1] = m[n - 2];
+    for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (Math.abs(m[i]) < 1e-6) { t[i] = 0; t[i + 1] = 0; }
+      else {
+        const h = Math.hypot(t[i] / m[i], t[i + 1] / m[i]);
+        if (h > 3) { const s = 3 / h; t[i] *= s; t[i + 1] *= s; }
       }
-      if (maxVal <= 0) maxVal = 1;
-      else maxVal *= 1.1;
     }
+    c.moveTo(pts[0].x, pts[0].y);
+    for (let i = 0; i < n - 1; i++) {
+      const h = dx[i] / 3;
+      c.bezierCurveTo(pts[i].x + h, pts[i].y + t[i] * h, pts[i + 1].x - h, pts[i + 1].y - t[i + 1] * h, pts[i + 1].x, pts[i + 1].y);
+    }
+  }
 
-    const innerW = w - padX * 2;
-    const innerH = h - padY * 2;
-    const xAt = (i) =>
-      samples.length === 1 ? w / 2 : padX + (i / (samples.length - 1)) * innerW;
-    const yAt = (v) => padY + innerH - (Math.max(0, Math.min(maxVal, v)) / maxVal) * innerH;
+  function attachChart(el, samples, seriesList, maxFixed, suffix) {
+    if (!el || !samples.length) return () => {};
+    const canvas = document.createElement('canvas');
+    canvas.style.cssText = 'width:100%;height:140px;display:block;cursor:crosshair;';
+    const tip = document.createElement('div');
+    tip.className = 'mono';
+    tip.style.cssText = 'display:none;position:absolute;pointer-events:none;background:var(--surface-elev);border:1px solid var(--border-strong);border-radius:6px;padding:5px 8px;font-size:11px;box-shadow:0 6px 18px rgba(0,0,0,0.35);z-index:5;white-space:nowrap;';
+    el.style.position = 'relative';
+    el.appendChild(canvas);
+    el.appendChild(tip);
 
-    const lines = seriesList
-      .map((sr) => {
-        if (samples.length === 1) {
-          const cy = yAt(Number(samples[0][sr.key] ?? 0)).toFixed(1);
-          return `<circle cx="${(w / 2).toFixed(1)}" cy="${cy}" r="3.5" fill="${sr.color}" />`;
+    let hoverIdx = -1;
+    let maxVal = maxFixed != null ? maxFixed : niceCeil(Math.max(0.1, ...samples.flatMap((s) => seriesList.map((sr) => Number(s[sr.key] ?? 0)))) * 1.15);
+
+    const draw = () => {
+      const w = Math.max(180, el.clientWidth || 360);
+      const h = 140;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      const c = canvas.getContext('2d');
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      c.clearRect(0, 0, w, h);
+
+      const padL = 50, padR = 12, padT = 10, padB = 22;
+      const pw = w - padL - padR, ph = h - padT - padB;
+      const border = cssVar('--border', '#252b35');
+      const dim = cssVar('--text-dim', '#626c7c');
+      c.font = '10.5px ui-monospace, monospace';
+      c.textAlign = 'right'; c.textBaseline = 'middle';
+      for (const frac of [0, 0.5, 1]) {
+        const y = padT + ph * (1 - frac);
+        c.beginPath(); c.strokeStyle = border; c.setLineDash(frac > 0 ? [3, 3] : []);
+        c.moveTo(padL, Math.round(y) + 0.5); c.lineTo(w - padR, Math.round(y) + 0.5); c.stroke();
+        c.setLineDash([]);
+        c.fillStyle = dim;
+        c.fillText(`${(maxVal * frac).toFixed(maxFixed ? 0 : 1)}${suffix}`, padL - 6, y);
+      }
+      if (samples.length >= 2) {
+        c.textBaseline = 'top'; c.fillStyle = dim;
+        c.textAlign = 'left'; c.fillText(fmtShortTime(samples[0].ts), padL, padT + ph + 6);
+        c.textAlign = 'right'; c.fillText(fmtShortTime(samples[samples.length - 1].ts), w - padR, padT + ph + 6);
+      }
+
+      const xAt = (i) => (samples.length === 1 ? padL + pw / 2 : padL + (i / (samples.length - 1)) * pw);
+      const yAt = (v) => padT + ph - (Math.max(0, Math.min(maxVal, v)) / maxVal) * ph;
+
+      for (const sr of seriesList) {
+        const col = sr.color.startsWith('var(') ? cssVar(sr.color.slice(4, -1), '#e07a3f') : sr.color;
+        const pts = samples.map((s, i) => ({ x: xAt(i), y: yAt(Number(s[sr.key] ?? 0)) }));
+        if (sr.fill && pts.length > 1) {
+          c.beginPath(); drawMonotone(c, pts);
+          c.lineTo(pts[pts.length - 1].x, padT + ph); c.lineTo(pts[0].x, padT + ph); c.closePath();
+          const g = c.createLinearGradient(0, padT, 0, padT + ph);
+          g.addColorStop(0, rgba(col, 0.24)); g.addColorStop(1, rgba(col, 0));
+          c.fillStyle = g; c.fill();
         }
-        const pts = samples
-          .map((s, i) => `${xAt(i).toFixed(1)},${yAt(Number(s[sr.key] ?? 0)).toFixed(1)}`)
-          .join(' ');
-        const areaPts = `${padX},${padY + innerH} ${pts} ${xAt(samples.length - 1).toFixed(1)},${padY + innerH}`;
-        return `
-          ${sr.fill ? `<polygon points="${areaPts}" fill="${sr.fill}" />` : ''}
-          <polyline fill="none" stroke="${sr.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${pts}" />
-        `;
-      })
-      .join('');
+        c.beginPath(); drawMonotone(c, pts);
+        c.strokeStyle = col; c.lineWidth = 2.1; c.lineCap = 'round';
+        c.setLineDash(sr.dashed ? [5, 4] : []); c.stroke(); c.setLineDash([]);
+        if (pts.length === 1) { c.beginPath(); c.fillStyle = col; c.arc(pts[0].x, pts[0].y, 4, 0, Math.PI * 2); c.fill(); }
+      }
+      if (hoverIdx >= 0 && hoverIdx < samples.length) {
+        const hx = xAt(hoverIdx);
+        c.beginPath(); c.strokeStyle = cssVar('--border-strong', '#343c4a'); c.setLineDash([3, 3]);
+        c.moveTo(hx, padT); c.lineTo(hx, padT + ph); c.stroke(); c.setLineDash([]);
+      }
+    };
 
-    const firstLabel = fmtShortTime(samples[0].ts);
-    const lastLabel = fmtShortTime(samples[samples.length - 1].ts);
-    return `
-      <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:96px;display:block;" preserveAspectRatio="none" aria-hidden="true">
-        <line x1="${padX}" y1="${padY}" x2="${w - padX}" y2="${padY}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1" />
-        <line x1="${padX}" y1="${padY + innerH / 2}" x2="${w - padX}" y2="${padY + innerH / 2}" stroke="var(--border)" stroke-dasharray="3 3" stroke-width="1" />
-        <line x1="${padX}" y1="${padY + innerH}" x2="${w - padX}" y2="${padY + innerH}" stroke="var(--border)" stroke-width="1" />
-        ${lines}
-      </svg>
-      <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--text-dim);" class="mono">
-        <span>${esc(firstLabel)}</span>
-        <span>max ${esc(maxVal.toFixed(maxFixed ? 0 : 1))}</span>
-        <span>${esc(lastLabel)}</span>
-      </div>
-    `;
+    const onMove = (ev) => {
+      const r = canvas.getBoundingClientRect();
+      const padL = 50, padR = 12;
+      const rel = Math.max(0, Math.min(1, (ev.clientX - r.left - padL) / Math.max(20, r.width - padL - padR)));
+      hoverIdx = samples.length === 1 ? 0 : Math.round(rel * (samples.length - 1));
+      const s = samples[hoverIdx];
+      tip.innerHTML = `<div style="color:var(--text-dim);">${esc(fmtShortTime(s.ts))}</div>` +
+        seriesList.map((sr) => `<div><span style="color:${sr.color};">●</span> ${esc(sr.label)}: <strong>${esc(Number(s[sr.key] ?? 0).toFixed(1))}${esc(suffix)}</strong></div>`).join('');
+      tip.style.display = 'block';
+      tip.style.left = `${Math.max(54, Math.min(r.width - 130, ev.clientX - r.left + 12))}px`;
+      tip.style.top = `${Math.max(4, ev.clientY - r.top - 10)}px`;
+      draw();
+    };
+    const onLeave = () => { hoverIdx = -1; tip.style.display = 'none'; draw(); };
+
+    const ro = new ResizeObserver(draw);
+    ro.observe(el);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerleave', onLeave);
+    draw();
+    return () => { ro.disconnect(); canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerleave', onLeave); };
+  }
+
+  function clearCharts() {
+    chartCleanups.forEach((fn) => fn());
+    chartCleanups = [];
   }
 
   function render() {
     if (disposed || !lastData) return;
+    clearCharts();
     const stats = lastData.stats || {};
     const samples = lastData.samples || [];
     const latest = samples.length ? samples[samples.length - 1] : null;
@@ -103,9 +189,7 @@ export function mount(container, ctx) {
         <button class="btn primary sm" data-sample ${busy ? 'disabled' : ''}>Record Sample Now</button>
         <button class="btn sm" data-refresh ${busy ? 'disabled' : ''}>Refresh</button>
         <div style="display:inline-flex;gap:4px;">
-          ${['24h', '7d', '30d'].map((r) => `
-            <button class="btn sm ${range === r ? 'primary' : ''}" data-range="${r}">${r}</button>
-          `).join('')}
+          ${['24h', '7d', '30d'].map((r) => `<button class="btn sm ${range === r ? 'primary' : ''}" data-range="${r}">${r}</button>`).join('')}
         </div>
         ${confirmReset
           ? `<button class="btn danger sm" data-reset-confirm ${busy ? 'disabled' : ''}>Confirm Reset</button>
@@ -141,46 +225,25 @@ export function mount(container, ctx) {
 
       <div class="grid grid-2" style="margin-bottom:14px;">
         <div class="card">
-          <div class="card-head">
-            <span class="card-label">CPU %</span>
-            <span class="badge mono">${latest ? `${esc(Number(latest.cpu_pct).toFixed(1))}%` : '—'}</span>
-          </div>
-          ${buildSparkline(samples, [{ key: 'cpu_pct', color: 'var(--accent)', fill: 'var(--accent-soft)' }], 100)}
+          <div class="card-head"><span class="card-label">CPU %</span><span class="badge accent mono">${latest ? `${esc(Number(latest.cpu_pct).toFixed(1))}%` : '—'}</span></div>
+          <div data-chart="cpu">${samples.length ? '' : '<div class="empty">No samples yet.</div>'}</div>
         </div>
         <div class="card">
-          <div class="card-head">
-            <span class="card-label">RAM % &amp; Swap %</span>
-            <span class="badge mono">${latest ? `${esc(Number(latest.mem_pct).toFixed(1))}% · swap ${esc(Number(latest.swap_pct).toFixed(1))}%` : '—'}</span>
-          </div>
-          ${buildSparkline(samples, [
-            { key: 'mem_pct', color: 'var(--ok)', fill: 'var(--ok-soft)' },
-            { key: 'swap_pct', color: 'var(--warn)', fill: null },
-          ], 100)}
+          <div class="card-head"><span class="card-label">RAM % &amp; Swap %</span><span class="badge mono">${latest ? `${esc(Number(latest.mem_pct).toFixed(1))}% · swap ${esc(Number(latest.swap_pct).toFixed(1))}%` : '—'}</span></div>
+          <div data-chart="mem">${samples.length ? '' : '<div class="empty">No samples yet.</div>'}</div>
         </div>
         <div class="card">
-          <div class="card-head">
-            <span class="card-label">Load (1m)</span>
-            <span class="badge mono">${latest ? esc(Number(latest.load_1m).toFixed(2)) : '—'}</span>
-          </div>
-          ${buildSparkline(samples, [{ key: 'load_1m', color: 'var(--accent)', fill: 'var(--accent-soft)' }], null)}
+          <div class="card-head"><span class="card-label">Load (1m)</span><span class="badge mono">${latest ? esc(Number(latest.load_1m).toFixed(2)) : '—'}</span></div>
+          <div data-chart="load">${samples.length ? '' : '<div class="empty">No samples yet.</div>'}</div>
         </div>
         <div class="card">
-          <div class="card-head">
-            <span class="card-label">Network RX / TX (KB/s)</span>
-            <span class="badge mono">${latest ? `RX ${esc(latest.net_rx_kb)} · TX ${esc(latest.net_tx_kb)}` : '—'}</span>
-          </div>
-          ${buildSparkline(samples, [
-            { key: 'net_rx_kb', color: 'var(--ok)', fill: 'var(--ok-soft)' },
-            { key: 'net_tx_kb', color: 'var(--accent)', fill: null },
-          ], null)}
+          <div class="card-head"><span class="card-label">Network RX / TX (KB/s)</span><span class="badge mono">${latest ? `RX ${esc(latest.net_rx_kb)} · TX ${esc(latest.net_tx_kb)}` : '—'}</span></div>
+          <div data-chart="net">${samples.length ? '' : '<div class="empty">No samples yet.</div>'}</div>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head">
-          <span class="card-label">Recent Samples</span>
-          <span class="mono" style="font-size:11px;color:var(--text-muted);">Newest 15 in ${esc(range)}</span>
-        </div>
+        <div class="card-head"><span class="card-label">Recent Samples</span><span class="mono" style="font-size:11px;color:var(--text-muted);">Newest 15 in ${esc(range)}</span></div>
         <div class="table-wrap"><table>
           <thead><tr><th>Timestamp</th><th>CPU %</th><th>RAM %</th><th>Swap %</th><th>Load 1m</th><th>Net RX (KB/s)</th><th>Net TX (KB/s)</th></tr></thead>
           <tbody>
@@ -198,9 +261,14 @@ export function mount(container, ctx) {
       </div>
     `;
 
-    container.querySelector('[data-refresh]')?.addEventListener('click', () => {
-      err = ''; notice = ''; confirmReset = false; load();
-    });
+    if (samples.length) {
+      chartCleanups.push(attachChart(container.querySelector('[data-chart="cpu"]'), samples, [{ key: 'cpu_pct', label: 'CPU', color: 'var(--accent)', fill: true }], 100, '%'));
+      chartCleanups.push(attachChart(container.querySelector('[data-chart="mem"]'), samples, [{ key: 'mem_pct', label: 'RAM', color: 'var(--ok)', fill: true }, { key: 'swap_pct', label: 'Swap', color: 'var(--warn)', dashed: true }], 100, '%'));
+      chartCleanups.push(attachChart(container.querySelector('[data-chart="load"]'), samples, [{ key: 'load_1m', label: 'Load', color: 'var(--accent)', fill: true }], null, ''));
+      chartCleanups.push(attachChart(container.querySelector('[data-chart="net"]'), samples, [{ key: 'net_rx_kb', label: 'RX', color: 'var(--ok)', fill: true }, { key: 'net_tx_kb', label: 'TX', color: 'var(--accent)', dashed: true }], null, ' KB'));
+    }
+
+    container.querySelector('[data-refresh]')?.addEventListener('click', () => { err = ''; notice = ''; confirmReset = false; load(); });
     container.querySelector('[data-sample]')?.addEventListener('click', async () => {
       if (busy) return;
       err = ''; notice = ''; confirmReset = false; busy = true; render();
@@ -208,20 +276,13 @@ export function mount(container, ctx) {
         const res = await ctx.apiFetch('/api/m/metrics-history/sample', { method: 'POST' });
         notice = `Recorded sample at ${fmtTs(res.sample?.ts)}.`;
       } catch (ex) { err = ex.message; }
-      busy = false;
-      load();
+      busy = false; load();
     });
     container.querySelectorAll('[data-range]').forEach((b) => {
-      b.addEventListener('click', () => {
-        err = ''; notice = ''; range = b.dataset.range; load();
-      });
+      b.addEventListener('click', () => { err = ''; notice = ''; range = b.dataset.range; load(); });
     });
-    container.querySelector('[data-reset-ask]')?.addEventListener('click', () => {
-      confirmReset = true; render();
-    });
-    container.querySelector('[data-reset-cancel]')?.addEventListener('click', () => {
-      confirmReset = false; render();
-    });
+    container.querySelector('[data-reset-ask]')?.addEventListener('click', () => { confirmReset = true; render(); });
+    container.querySelector('[data-reset-cancel]')?.addEventListener('click', () => { confirmReset = false; render(); });
     container.querySelector('[data-reset-confirm]')?.addEventListener('click', async () => {
       if (busy) return;
       err = ''; notice = ''; confirmReset = false; busy = true; render();
@@ -229,8 +290,7 @@ export function mount(container, ctx) {
         await ctx.apiFetch('/api/m/metrics-history/reset', { method: 'POST' });
         notice = 'Ring buffer cleared.';
       } catch (ex) { err = ex.message; }
-      busy = false;
-      load();
+      busy = false; load();
     });
   }
 
@@ -247,5 +307,5 @@ export function mount(container, ctx) {
   }
 
   load();
-  return () => { disposed = true; container.innerHTML = ''; };
+  return () => { disposed = true; clearCharts(); container.innerHTML = ''; };
 }

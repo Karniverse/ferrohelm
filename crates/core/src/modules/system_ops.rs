@@ -499,10 +499,345 @@ async fn support_bundle(State(state): State<AppState>) -> Response {
     }
 }
 
+#[cfg(unix)]
+fn read_trimmed(path: &str) -> String {
+    std::fs::read_to_string(path)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn collect_specs() -> Value {
+    let mut os_name = String::new();
+    let mut os_id = String::new();
+    if let Ok(raw) = std::fs::read_to_string("/etc/os-release") {
+        for line in raw.lines() {
+            if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
+                os_name = v.trim_matches('"').to_string();
+            } else if let Some(v) = line.strip_prefix("ID=") {
+                os_id = v.trim_matches('"').to_string();
+            }
+        }
+    }
+    let hostname = read_trimmed("/etc/hostname");
+    let kernel = read_trimmed("/proc/sys/kernel/osrelease");
+    let kernel_ver = read_trimmed("/proc/sys/kernel/version");
+    let uptime_secs = read_trimmed("/proc/uptime")
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0) as u64;
+    let timezone = std::fs::read_link("/etc/localtime")
+        .ok()
+        .map(|p| {
+            let s = p.to_string_lossy();
+            s.split("zoneinfo/").nth(1).unwrap_or(&s).to_string()
+        })
+        .unwrap_or_else(|| read_trimmed("/etc/timezone"));
+
+    let virt = std::process::Command::new("systemd-detect-virt")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "none".into());
+
+    // CPU & cache info from /proc/cpuinfo
+    let mut cpu_model = String::new();
+    let mut cpu_vendor = String::new();
+    let mut cpu_threads = 0u32;
+    let mut cpu_mhz = 0.0f64;
+    let mut cache_size = String::new();
+    let mut flags_all = String::new();
+    let mut phys_cores = std::collections::HashSet::<String>::new();
+    if let Ok(raw) = std::fs::read_to_string("/proc/cpuinfo") {
+        let mut cur_phys = "0".to_string();
+        for line in raw.lines() {
+            let Some((k, v)) = line.split_once(':') else {
+                continue;
+            };
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "processor" => cpu_threads += 1,
+                "model name" | "Hardware" if cpu_model.is_empty() => cpu_model = val.to_string(),
+                "vendor_id" if cpu_vendor.is_empty() => cpu_vendor = val.to_string(),
+                "cache size" if cache_size.is_empty() => cache_size = val.to_string(),
+                "cpu MHz" => {
+                    if let Ok(f) = val.parse::<f64>() {
+                        if f > cpu_mhz {
+                            cpu_mhz = f;
+                        }
+                    }
+                }
+                "flags" | "Features" if flags_all.is_empty() => flags_all = val.to_string(),
+                "physical id" => cur_phys = val.to_string(),
+                "core id" => {
+                    phys_cores.insert(format!("{cur_phys}:{val}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    let want_flags = ["aes", "avx", "avx2", "avx512f", "vmx", "svm", "sse4_2", "sha_ni", "neon", "asimd", "pmull"];
+    let flags: Vec<&str> = flags_all
+        .split_whitespace()
+        .filter(|f| want_flags.contains(f))
+        .collect();
+    let governor = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
+    let max_freq_khz = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+        .parse::<f64>()
+        .unwrap_or(0.0);
+
+    // Hardware / DMI (world-readable on most laptops/servers)
+    let vendor = read_trimmed("/sys/devices/virtual/dmi/id/sys_vendor");
+    let product = read_trimmed("/sys/devices/virtual/dmi/id/product_name");
+    let board = read_trimmed("/sys/devices/virtual/dmi/id/board_name");
+    let bios_vendor = read_trimmed("/sys/devices/virtual/dmi/id/bios_vendor");
+    let bios_version = read_trimmed("/sys/devices/virtual/dmi/id/bios_version");
+    let bios_date = read_trimmed("/sys/devices/virtual/dmi/id/bios_date");
+
+    // Memory & Swap
+    let mut mem_total_kb = 0u64;
+    let mut mem_avail_kb = 0u64;
+    let mut swap_total_kb = 0u64;
+    let mut swap_free_kb = 0u64;
+    let mut hugepages_total = 0u64;
+    let mut hugepage_size_kb = 0u64;
+    if let Ok(raw) = std::fs::read_to_string("/proc/meminfo") {
+        for line in raw.lines() {
+            let mut it = line.split_whitespace();
+            let (Some(k), Some(v)) = (it.next(), it.next()) else { continue };
+            let n = v.parse::<u64>().unwrap_or(0);
+            match k {
+                "MemTotal:" => mem_total_kb = n,
+                "MemAvailable:" => mem_avail_kb = n,
+                "SwapTotal:" => swap_total_kb = n,
+                "SwapFree:" => swap_free_kb = n,
+                "HugePages_Total:" => hugepages_total = n,
+                "Hugepagesize:" => hugepage_size_kb = n,
+                _ => {}
+            }
+        }
+    }
+
+    // Block storage devices
+    let mut block_devices = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/sys/block") {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name.starts_with("loop") || name.starts_with("ram") || name.starts_with("zram") || name.starts_with("dm-") {
+                continue;
+            }
+            let base = ent.path();
+            let sectors = std::fs::read_to_string(base.join("size"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            let size_bytes = sectors.saturating_mul(512);
+            if size_bytes == 0 {
+                continue;
+            }
+            let rot = std::fs::read_to_string(base.join("queue/rotational"))
+                .ok()
+                .map(|s| s.trim() == "1")
+                .unwrap_or(false);
+            let model = std::fs::read_to_string(base.join("device/model"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let kind = if name.starts_with("nvme") {
+                "NVMe"
+            } else if name.starts_with("mmcblk") {
+                "eMMC/SD"
+            } else if rot {
+                "HDD"
+            } else {
+                "SSD"
+            };
+            block_devices.push(json!({
+                "name": name,
+                "kind": kind,
+                "model": model,
+                "size_bytes": size_bytes,
+            }));
+        }
+    }
+    block_devices.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+
+    // Network adapters
+    let mut nics = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/sys/class/net") {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().into_owned();
+            if name == "lo" {
+                continue;
+            }
+            let p = ent.path();
+            let state = std::fs::read_to_string(p.join("operstate")).map(|s| s.trim().to_string()).unwrap_or_default();
+            let mac = std::fs::read_to_string(p.join("address")).map(|s| s.trim().to_string()).unwrap_or_default();
+            let mtu = std::fs::read_to_string(p.join("mtu")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+            let speed_mbps = std::fs::read_to_string(p.join("speed")).ok().and_then(|s| s.trim().parse::<i64>().ok()).filter(|&v| v > 0);
+            let driver = std::fs::read_link(p.join("device/driver"))
+                .ok()
+                .and_then(|l| l.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default();
+            nics.push(json!({
+                "name": name,
+                "state": state,
+                "mac": mac,
+                "mtu": mtu,
+                "speed_mbps": speed_mbps,
+                "driver": driver,
+            }));
+        }
+    }
+    nics.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+
+    // Security & Acceleration
+    let apparmor = read_trimmed("/sys/module/apparmor/parameters/enabled");
+    let selinux = read_trimmed("/sys/fs/selinux/enforce");
+    let mut gpus = Vec::new();
+    if let Ok(rd) = std::fs::read_dir("/dev/dri") {
+        for ent in rd.flatten() {
+            let n = ent.file_name().to_string_lossy().into_owned();
+            if n.starts_with("renderD") || n.starts_with("card") {
+                gpus.push(format!("/dev/dri/{n}"));
+            }
+        }
+    }
+    gpus.sort();
+
+    let (rss_kb, vm_kb, _) = read_core_mem_kb();
+
+    json!({
+        "source": "linux-proc-sys",
+        "os": {
+            "hostname": hostname,
+            "pretty_name": if os_name.is_empty() { "Linux" } else { &os_name },
+            "id": os_id,
+            "kernel": kernel,
+            "kernel_version": kernel_ver,
+            "arch": std::env::consts::ARCH,
+            "virtualization": virt,
+            "timezone": timezone,
+            "uptime_secs": uptime_secs,
+        },
+        "hardware": {
+            "vendor": vendor,
+            "product": product,
+            "board": board,
+            "bios_vendor": bios_vendor,
+            "bios_version": bios_version,
+            "bios_date": bios_date,
+        },
+        "cpu": {
+            "model": cpu_model,
+            "vendor": cpu_vendor,
+            "physical_cores": if phys_cores.is_empty() { cpu_threads } else { phys_cores.len() as u32 },
+            "logical_threads": cpu_threads,
+            "current_mhz": cpu_mhz.round(),
+            "max_mhz": (max_freq_khz / 1000.0).round(),
+            "cache": cache_size,
+            "governor": governor,
+            "flags": flags,
+        },
+        "memory": {
+            "total_bytes": mem_total_kb.saturating_mul(1024),
+            "available_bytes": mem_avail_kb.saturating_mul(1024),
+            "swap_total_bytes": swap_total_kb.saturating_mul(1024),
+            "swap_free_bytes": swap_free_kb.saturating_mul(1024),
+            "hugepages_total": hugepages_total,
+            "hugepage_size_kb": hugepage_size_kb,
+        },
+        "storage": block_devices,
+        "network": nics,
+        "security": {
+            "apparmor": if apparmor.is_empty() { "n/a".to_string() } else { apparmor },
+            "selinux": match selinux.as_str() { "1" => "enforcing", "0" => "permissive", _ => "n/a" },
+            "dri_devices": gpus,
+            "ferrohelm_version": env!("CARGO_PKG_VERSION"),
+            "ferrohelm_rss_kb": rss_kb,
+            "ferrohelm_vm_kb": vm_kb,
+        },
+    })
+}
+
+#[cfg(windows)]
+fn collect_specs() -> Value {
+    let script = "$os=Get-CimInstance Win32_OperatingSystem; $cs=Get-CimInstance Win32_ComputerSystem; $cpu=Get-CimInstance Win32_Processor | Select-Object -First 1; $bios=Get-CimInstance Win32_BIOS; @{hostname=$env:COMPUTERNAME;os=$os.Caption;kernel=$os.Version;vendor=$cs.Manufacturer;product=$cs.Model;bios_vendor=$bios.Manufacturer;bios_version=$bios.SMBIOSBIOSVersion;cpu_model=$cpu.Name;cores=$cpu.NumberOfCores;threads=$cpu.NumberOfLogicalProcessors;max_mhz=$cpu.MaxClockSpeed;mem_bytes=[int64]$cs.TotalPhysicalMemory} | ConvertTo-Json -Compress";
+    let parsed = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_str::<Value>(String::from_utf8_lossy(&o.stdout).trim()).ok())
+        .unwrap_or_else(|| json!({}));
+
+    json!({
+        "source": "windows-cim",
+        "os": {
+            "hostname": parsed["hostname"].as_str().unwrap_or("windows-host"),
+            "pretty_name": parsed["os"].as_str().unwrap_or("Windows"),
+            "id": "windows",
+            "kernel": parsed["kernel"].as_str().unwrap_or(""),
+            "kernel_version": "",
+            "arch": std::env::consts::ARCH,
+            "virtualization": "unknown",
+            "timezone": "",
+            "uptime_secs": 0,
+        },
+        "hardware": {
+            "vendor": parsed["vendor"].as_str().unwrap_or(""),
+            "product": parsed["product"].as_str().unwrap_or(""),
+            "board": "",
+            "bios_vendor": parsed["bios_vendor"].as_str().unwrap_or(""),
+            "bios_version": parsed["bios_version"].as_str().unwrap_or(""),
+            "bios_date": "",
+        },
+        "cpu": {
+            "model": parsed["cpu_model"].as_str().unwrap_or(""),
+            "vendor": "",
+            "physical_cores": parsed["cores"].as_u64().unwrap_or(0),
+            "logical_threads": parsed["threads"].as_u64().unwrap_or(0),
+            "current_mhz": 0,
+            "max_mhz": parsed["max_mhz"].as_u64().unwrap_or(0),
+            "cache": "",
+            "governor": "",
+            "flags": [],
+        },
+        "memory": {
+            "total_bytes": parsed["mem_bytes"].as_u64().unwrap_or(0),
+            "available_bytes": 0,
+            "swap_total_bytes": 0,
+            "swap_free_bytes": 0,
+            "hugepages_total": 0,
+            "hugepage_size_kb": 0,
+        },
+        "storage": [],
+        "network": [],
+        "security": {
+            "apparmor": "n/a",
+            "selinux": "n/a",
+            "dri_devices": [],
+            "ferrohelm_version": env!("CARGO_PKG_VERSION"),
+            "ferrohelm_rss_kb": 0,
+            "ferrohelm_vm_kb": 0,
+        },
+    })
+}
+
+async fn specs() -> Json<Value> {
+    let data = tokio::task::spawn_blocking(collect_specs)
+        .await
+        .unwrap_or_else(|_| json!({ "source": "error" }));
+    Json(data)
+}
+
 pub fn router() -> Router<AppState> {
     #[allow(unused_mut)]
     let mut r = Router::new()
         .route("/system/doctor", get(doctor))
+        .route("/system/specs", get(specs))
         .route("/system/sockets", get(sockets))
         .route("/system/diagnostics", get(diagnostics));
     #[cfg(feature = "mod-market")]

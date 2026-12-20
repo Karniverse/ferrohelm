@@ -76,30 +76,54 @@ pub async fn serve(uri: Uri, req_headers: HeaderMap) -> Response {
         return (StatusCode::NOT_FOUND, "API route not found").into_response();
     }
 
-    let (served_path, asset) = match Assets::get(req_path) {
-        Some(file) => (req_path, file),
+    let (served_path, asset, is_gz) = match Assets::get(req_path) {
+        Some(file) => (req_path, file, false),
         None => {
-            if req_path.contains('.') {
+            let gz_key = format!("{req_path}.gz");
+            if let Some(gz_file) = Assets::get(&gz_key) {
+                (req_path, gz_file, true)
+            } else if req_path.contains('.') {
                 return (StatusCode::NOT_FOUND, "Not found").into_response();
-            }
-            match Assets::get("index.html") {
-                Some(index) => ("index.html", index),
-                None => return (StatusCode::NOT_FOUND, "UI bundle missing").into_response(),
+            } else if let Some(index) = Assets::get("index.html") {
+                ("index.html", index, false)
+            } else if let Some(index_gz) = Assets::get("index.html.gz") {
+                ("index.html", index_gz, true)
+            } else {
+                return (StatusCode::NOT_FOUND, "UI bundle missing").into_response();
             }
         }
     };
 
     let sha = asset.metadata.sha256_hash();
-    let etag = format!(
-        "\"{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}\"",
-        sha[0], sha[1], sha[2], sha[3], sha[4], sha[5], sha[6], sha[7]
-    );
     let cache = if served_path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
     };
 
+    let accepts_gz = req_headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| {
+            s.split(',').any(|part| {
+                let mut segs = part.split(';');
+                let enc = segs.next().unwrap_or("").trim();
+                if !enc.eq_ignore_ascii_case("gzip") {
+                    return false;
+                }
+                !segs.any(|p| {
+                    let t = p.trim().to_ascii_lowercase().replace(' ', "");
+                    matches!(t.as_str(), "q=0" | "q=0.0" | "q=0.00" | "q=0.000")
+                })
+            })
+        })
+        .unwrap_or(false);
+
+    let etag_suffix = if is_gz && accepts_gz { "-gz" } else { "" };
+    let etag = format!(
+        "\"{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{etag_suffix}\"",
+        sha[0], sha[1], sha[2], sha[3], sha[4], sha[5], sha[6], sha[7]
+    );
     if req_headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -112,12 +136,45 @@ pub async fn serve(uri: Uri, req_headers: HeaderMap) -> Response {
         }
         resp.headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        if is_gz {
+            resp.headers_mut()
+                .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+        }
         return resp;
     }
 
-    let body = match asset.data {
-        std::borrow::Cow::Borrowed(slice) => Bytes::from_static(slice),
-        std::borrow::Cow::Owned(vec) => Bytes::from(vec),
+    let (body, send_gz) = if is_gz && !accepts_gz {
+        #[cfg(feature = "mod-market")]
+        {
+            match ferrohelm_sdk::verify::gunzip_bytes(&asset.data) {
+                Some(raw) => (Bytes::from(raw), false),
+                None => (
+                    match asset.data {
+                        std::borrow::Cow::Borrowed(slice) => Bytes::from_static(slice),
+                        std::borrow::Cow::Owned(vec) => Bytes::from(vec),
+                    },
+                    true,
+                ),
+            }
+        }
+        #[cfg(not(feature = "mod-market"))]
+        {
+            (
+                match asset.data {
+                    std::borrow::Cow::Borrowed(slice) => Bytes::from_static(slice),
+                    std::borrow::Cow::Owned(vec) => Bytes::from(vec),
+                },
+                true,
+            )
+        }
+    } else {
+        (
+            match asset.data {
+                std::borrow::Cow::Borrowed(slice) => Bytes::from_static(slice),
+                std::borrow::Cow::Owned(vec) => Bytes::from(vec),
+            },
+            is_gz,
+        )
     };
 
     let mut resp = (
@@ -129,6 +186,14 @@ pub async fn serve(uri: Uri, req_headers: HeaderMap) -> Response {
         body,
     )
         .into_response();
+    if send_gz {
+        resp.headers_mut()
+            .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    if is_gz {
+        resp.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    }
     if let Ok(ev) = HeaderValue::from_str(&etag) {
         resp.headers_mut().insert(header::ETAG, ev);
     }

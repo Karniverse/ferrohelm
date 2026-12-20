@@ -4,7 +4,7 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 
 > Built for low-RAM homelabs, single-board computers (`aarch64`), VPS nodes, and Windows servers—without Docker, Node runtimes, or heavy background daemons.
 
-**Status:** Enterprise Edition (Phase 4 Complete) — **25 crates**, **7 built-in + 21 external modules** (incl. **Ferron** web-proxy & Podman Quadlet), **`50/50`** unit tests, **`152/152`** live API/RBAC/helper checks, **`30/30`** live browser views verified on Debian 13 at **`4.93 MB` glibc RSS** (`5,052 kB`, `-72.8%` via `mallopt`)
+**Status:** Enterprise Edition (Phase 4 + UX/Specs/Fleet Wave Complete) — **25 crates**, **7 built-in + 21 external modules** (incl. **Ferron** web-proxy & Podman Quadlet), **`51/51`** unit tests, **`169/169`** live API/RBAC/helper/gzip checks, live browser QA verified (desktop + `390×844` mobile, **`0` console errors**) on Debian 13 at **`2.3 MB`** binary & **`5.28 MB` glibc RSS** (`5,408 kB`)
 
 ---
 
@@ -16,12 +16,12 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 | **Linux `x86_64-unknown-linux-musl` static (CI measured)** | **1.8 MB** (includes embedded Svelte 5 + `xterm.js`) |
 | **Windows `x86_64-pc-windows-msvc` core (`ferrohelm.exe`)** | **1.78 MB** (`1,826 KB`, incl. Ed25519 + runner + Settings + UI) |
 | **Linux privileged helper (`ferrohelm-helper`)** | **123 KB** (Windows stub; Linux `musl` built in CI) |
-| **Linux `x86_64-gnu` core (`ferrohelm`, Debian 13 measured)** | **2.5 MB** (incl. RBAC/2FA/Audit/Doctor/Sockets/UI/`xterm.js`) |
-| **Linux privileged helper (`ferrohelm-helper`, Debian 13 measured)** | **501 KB** (**2.23 MB** RSS, 1 thread, `0`-wakeup `poll()`) |
+| **Linux `x86_64-gnu` core (`ferrohelm`, Debian 13 measured)** | **2.3 MB** (pre-gzipped UI saved **`339.0 KiB`**; incl. Specs/Fleet/Time-Machine/RBAC/2FA/`xterm.js`) |
+| **Linux privileged helper (`ferrohelm-helper`, Debian 13 measured)** | **501 KB** (**2.18 MB** RSS, 1 thread, `0`-wakeup `poll()`) |
 | **Linux `musl` idle / active RSS (Phase 2D baseline)** | **1.71 MB** idle · **2.56 MB** active (`ferrohelm-helper`: **428 KB** idle) |
-| **Linux glibc RSS (all 21 external modules installed & stopped)** | **4.93 MB (`5,052 kB`)** post-Argon2id (`mallopt(M_MMAP_THRESHOLD, 128K)`) |
-| **External modules (21 total, Debian 13 release)** | **364–553 KB** each (**0 MB idle** when stopped) |
-| **UI shell initial bundle (measured, gzipped)** | **46.5 KiB** JS + **2.8 KiB** CSS (`xterm` lazy-loads at 72.6 KiB) |
+| **Linux glibc RSS (all 21 external modules installed & stopped)** | **5.28 MB (`5,408 kB`)** post-Argon2id (`mallopt(M_MMAP_THRESHOLD, 128K)`) |
+| **External modules (21 total, Debian 13 / Windows signed bundles)** | **188–284 KB** `.tar.gz` (Linux) · **147–192 KB** `.tar.gz` (Windows) (**0 MB idle** when stopped) |
+| **UI shell initial bundle (pre-gzipped inside binary)** | **57.2 KiB** JS + **3.16 KiB** CSS (`xterm` lazy-loads at **72.6 KiB**) |
 | **Linux idle RAM target** | **2–6 MB RSS** (**0 MB** w/ `systemd` `.socket`) |
 | **Unloaded downloadable module RAM** | **0 MB RSS** |
 
@@ -103,6 +103,11 @@ cargo build --release --features tls
 # Static Linux cross-builds (configure linker / zigbuild for your host)
 cargo build --release --target x86_64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl
+
+# Pack ALL 21 installable signed external module bundles (.tar.gz + .sig + .meta.json + index.json)
+# Output (gitignored): dist-modules/<os>-<arch>/
+bash scripts/pack-modules.sh            # Linux (adds --skip-build to reuse target/release)
+powershell -File scripts/pack-modules.ps1   # Windows (adds -SkipBuild to reuse target\release)
 ```
 
 ---
@@ -120,6 +125,14 @@ cargo build --release --target aarch64-unknown-linux-musl
   - **10 new pure-std external modules (21 total):** **`mod-metrics-history`** (`57.6 KB` packed binary ring buffer), **`mod-alerts`** (cooldown threshold engine + SSRF-safe Webhook/ntfy), **`mod-databases`** (SQLite live read-only inspector + Postgres/MySQL/Redis detection), **`mod-dns`** (`systemd-resolved`/BIND/Unbound/AdGuard/Pi-hole + helper rollback), **`mod-mail`** (Postfix/Dovecot + allowlisted queue ops), **`mod-power`** (CPU governor, allowlisted `sysctl`, watchdogs, hostname-confirmed reboot/poweroff), **`mod-tunnels`** (WireGuard w/ private keys redacted, Tailscale, `cloudflared`, SSH), **`mod-vms`** (KVM/libvirt & Hyper-V), **`mod-apps`** (8 Podman Quadlet templates incl. **Ferron**, zero Docker), and **`mod-scripts`** (Ed25519-verified non-shell runbooks).
   - **Enterprise Auth v2 & Core Hardening:** backward-compatible `auth.json` v2, multi-user RBAC (`admin`/`operator`/`viewer`), pure-Rust RFC 6238 TOTP 2FA + recovery codes, SHA-256-hashed sessions & Bearer `fh_...` API tokens, per-IP rate limiting, `Semaphore(1)` + `spawn_blocking` Argon2id + `mallopt(M_MMAP_THRESHOLD, 128K)` (**`18.1 MB` → `4.93 MB` RSS!**), tamper-evident SHA-256 hash-chained `audit.jsonl` + verify + JSON/CSV export, `O_NOFOLLOW` + streaming downloads, PTY `Drop` guard + CSWSH origin check + max-8 cap, pinned SHA-256 binary attestation on module spawn, `libc::poll()` 0-wakeup helper loop, hardened CSP/HSTS/COOP/CORP + `ETag`, and `tls.rs` `ConnectInfo` + handshake timeout.
   - **Enterprise UI & Observability:** **`Home & Doctor`** (`0–100` score ring + **Live Socket & Port Map**), **`Ctrl+K` Command Palette**, `#/route` hash routing, grouped sidebar, accessible mobile drawer, WCAG AA light accent, zero native `confirm()`/`prompt()` dialogs, `Logs` severity/tail/export, `Settings` Self-Diagnostics + **Redacted Support Bundle (`.tar.gz`)**. Verified **`50/50`** unit tests, **`152/152`** Debian 13 API/RBAC/helper checks, and **`30/30`** live browser views (`0` console errors).
+- [x] **UX, Observability & Packaging Wave:**
+  - **Butter-smooth DPR `<canvas>` charts (`SmoothChart.svelte`):** Fritsch–Carlson monotone cubic Hermite splines (zero overshoot), `requestAnimationFrame` easing (pauses on `document.hidden`), `ResizeObserver` non-distorted axes, dynamic `ctx.measureText` Y-axis padding (zero clipping for `KiB/s`/`MiB/s` on desktop & mobile), `30/60/120 pts` window selector, crosshair + hover tooltip, light/dark theme observer. Upgraded both `VitalsView.svelte` and `mod-metrics-history/ui.js`.
+  - **System Specs (`GET /api/system/specs` + `SpecsView.svelte`):** 1Panel-style Bento inventory (OS, kernel, DMI/BIOS, CPU model/cores/MHz/governor/flags, RAM/swap/HugePages, NVMe/SSD/HDD block devices, NIC MAC/MTU/speed/driver, AppArmor/SELinux/DRI) with Copy Markdown & Copy JSON.
+  - **Fleet Watch (`fleet.rs` + `FleetView.svelte`):** Zero-idle multi-node pull hub (`fleet.json` `0600`, `curl -K -` stdin auth so Bearer `fh_...` tokens never hit argv/`ps`, Admin-only add/remove).
+  - **Config Time-Machine (`files.rs` + `FilesView.svelte`):** Symlink-safe `.bak` diff (`GET /api/files/diff`) and one-click audited restore (`POST /api/files/restore`).
+  - **Modernized Home & Modules:** Hardware Identity Strip + 6 Quick Jump cards + well-known colored port badges in `OverviewView.svelte`; drag-and-drop multi-file `.tar.gz` + `.meta.json` + `.sig` + `.pub` auto-fill installer + search & category filtering (covering both Installed & Catalog) in `MarketView.svelte`.
+  - **Pre-gzipped Embedded UI (`ui/scripts/compress.mjs` + `static_ui.rs`):** Level-9 `.gz` assets saved **`339.0 KiB`**, cutting Debian 13 core binary **`2.5M` → `2.3M`** with `Content-Encoding: gzip`, `Vary: Accept-Encoding`, `-gz` ETag separation, and pure-Rust `gunzip_bytes` fallback for non-gzip clients.
+  - **Installable `.tar.gz` Module Packagers:** `scripts/pack-modules.sh` and `scripts/pack-modules.ps1` generate all 21 signed bundles (`.tar.gz` + `.sig` + `.meta.json` + `ferrohelm-dev.pub` + `index.json`) under gitignored `dist-modules/{linux-x86_64,windows-x86_64}/`. Verified **`51/51`** unit tests, **`169/169`** Debian 13 checks, and live browser QA (desktop + `390×844` mobile, **`0` console errors**).
 
 ---
 

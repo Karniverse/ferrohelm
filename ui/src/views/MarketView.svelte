@@ -17,6 +17,9 @@
   let shaInput = $state('');
   let sigInput = $state('');
   let bundleFile = $state(null);
+  let dragActive = $state(false);
+  let search = $state('');
+  let activeCategory = $state('all');
   let registryModules = $state([]);
   let regBusy = $state(false);
   let busy = $state(false);
@@ -160,15 +163,65 @@
     }
   }
 
+  async function ingestFiles(fileList) {
+    const files = Array.from(fileList || []);
+    let filled = [];
+    for (const f of files) {
+      const lower = f.name.toLowerCase();
+      if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) {
+        bundleFile = f;
+        filled.push(f.name);
+      } else if (lower.endsWith('.meta.json') || lower.endsWith('.json')) {
+        try {
+          const meta = JSON.parse(await f.text());
+          if (meta.sha256) shaInput = String(meta.sha256).trim();
+          if (meta.signature) sigInput = String(meta.signature).trim();
+          filled.push(`${f.name} (sha256 + sig)`);
+        } catch {
+          err = `Could not parse JSON from ${f.name}.`;
+        }
+      } else if (lower.endsWith('.sig')) {
+        sigInput = (await f.text()).trim();
+        filled.push(f.name);
+      } else if (lower.endsWith('.pub')) {
+        newKey = (await f.text()).trim();
+        filled.push(`${f.name} (public key)`);
+      }
+    }
+    if (filled.length) {
+      err = '';
+      msg = `Loaded: ${filled.join(', ')}`;
+    }
+  }
+
+  function handleDrop(ev) {
+    ev.preventDefault();
+    dragActive = false;
+    ingestFiles(ev.dataTransfer?.files);
+  }
+
   async function readSigFile(ev) {
-    const f = ev.target.files?.[0];
-    if (!f) return;
-    sigInput = (await f.text()).trim();
+    await ingestFiles(ev.target.files);
     ev.target.value = '';
   }
 
   onMount(load);
   const groups = $derived([...new Set(catalog.map((c) => c.category))]);
+  const catById = $derived(Object.fromEntries(catalog.map((c) => [c.id, c.category])));
+  const q = $derived(search.trim().toLowerCase());
+  const filteredInstalled = $derived(
+    installed.filter((m) => {
+      const catOk = activeCategory === 'all' || catById[m.id] === activeCategory;
+      const qOk = !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q) || (m.description || '').toLowerCase().includes(q);
+      return catOk && qOk;
+    }),
+  );
+  const filteredBuiltin = $derived(
+    builtin.filter((m) => !q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q) || (m.description || '').toLowerCase().includes(q)),
+  );
+  const visibleGroups = $derived(
+    groups.filter((g) => (activeCategory === 'all' || activeCategory === g) && catalog.some((c) => c.category === g && (!q || c.id.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q)))),
+  );
 </script>
 
 {#if err}<div class="alert err">{err}</div>{/if}
@@ -181,18 +234,28 @@
   </div>
 {/if}
 
+<div class="toolbar">
+  <input class="input" style="max-width: 280px;" bind:value={search} placeholder="Search installed, built-in, catalog…" aria-label="Search modules" />
+  <div class="pill-row">
+    <button class={`pill ${activeCategory === 'all' ? 'active' : ''}`} onclick={() => (activeCategory = 'all')}>All</button>
+    {#each groups as g}
+      <button class={`pill ${activeCategory === g ? 'active' : ''}`} onclick={() => (activeCategory = g)}>{g}</button>
+    {/each}
+  </div>
+</div>
+
 <div class="card" style="margin-bottom: 14px;">
   <div class="card-head">
     <span class="card-label">Installed External Modules</span>
     <span class="badge ok mono">{installed.length} installed</span>
   </div>
-  {#if !installed.length}
+  {#if !filteredInstalled.length}
     <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
-      No external modules installed yet. Add a trusted Ed25519 key and upload a signed <code class="mono">.tar.gz</code> bundle below (built with <code class="mono">fh-sign pack</code>).
+      {installed.length ? 'No installed modules match your filter.' : 'No external modules installed yet. Drop a signed .tar.gz + .meta.json bundle from dist-modules/<os>-<arch>/ below.'}
     </p>
   {:else}
     <div class="grid grid-3">
-      {#each installed as mod (mod.id)}
+      {#each filteredInstalled as mod (mod.id)}
         <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
             <strong style="font-size: 13px;">{mod.name}</strong>
@@ -231,18 +294,33 @@
       <span class="card-label">Install Signed Module Bundle</span>
       <span class="badge accent">SHA-256 + Ed25519</span>
     </div>
-    <div class="field">
-      <label for="fh-bundle">Bundle (.tar.gz)</label>
-      <input id="fh-bundle" class="input" type="file" accept=".gz,.tgz" onchange={(e) => (bundleFile = e.target.files?.[0] || null)} required />
-    </div>
+    <label
+      class={`dropzone ${dragActive ? 'active' : ''}`}
+      style="display: block;"
+      ondragover={(e) => { e.preventDefault(); dragActive = true; }}
+      ondragleave={() => (dragActive = false)}
+      ondrop={handleDrop}
+    >
+      <input type="file" multiple accept=".gz,.tgz,.json,.sig,.pub" style="display: none;" onchange={readSigFile} />
+      <div class="dropzone-title">Drop <span class="mono">.tar.gz</span> + <span class="mono">.meta.json</span> (or <span class="mono">.sig</span>) here</div>
+      <div class="dropzone-sub">
+        {bundleFile ? `Selected: ${bundleFile.name}` : 'Bundles live in dist-modules/<os>-<arch>/ — metadata auto-fills SHA-256 & signature'}
+      </div>
+    </label>
     <div class="field">
       <label for="fh-sha">Expected SHA-256 (64 hex)</label>
-      <input id="fh-sha" class="input mono" bind:value={shaInput} placeholder="from fh-sign pack output" required />
+      <div style="display: flex; gap: 6px;">
+        <input id="fh-sha" class="input mono" bind:value={shaInput} placeholder="auto-filled from .meta.json" required />
+        <label class="btn sm" style="cursor: pointer;">
+          .meta.json
+          <input type="file" accept=".json" style="display: none;" onchange={readSigFile} />
+        </label>
+      </div>
     </div>
     <div class="field">
       <label for="fh-sig">Ed25519 Signature (128 hex)</label>
       <div style="display: flex; gap: 6px;">
-        <input id="fh-sig" class="input mono" bind:value={sigInput} placeholder="paste or load .sig" required />
+        <input id="fh-sig" class="input mono" bind:value={sigInput} placeholder="paste or load .sig / .meta.json" required />
         <label class="btn sm" style="cursor: pointer;">
           .sig
           <input type="file" accept=".sig,.txt" style="display: none;" onchange={readSigFile} />
@@ -261,6 +339,10 @@
     </div>
     <form onsubmit={addKey} style="display: flex; gap: 6px; margin-bottom: 10px;">
       <input class="input mono" bind:value={newKey} placeholder="64-hex Ed25519 public key" required />
+      <label class="btn sm" style="cursor: pointer;" title="Load ferrohelm-dev.pub">
+        .pub
+        <input type="file" accept=".pub,.txt" style="display: none;" onchange={readSigFile} />
+      </label>
       <button class="btn sm primary" type="submit">Trust</button>
     </form>
     {#if !trustedKeys.length}
@@ -311,7 +393,7 @@
     <span class="badge ok">{builtin.filter((m) => m.enabled).length} / {builtin.length} compiled</span>
   </div>
   <div class="grid grid-3">
-    {#each builtin as mod (mod.id)}
+    {#each filteredBuiltin as mod (mod.id)}
       <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
           <strong style="font-size: 13px;">{mod.name}</strong>
@@ -332,12 +414,15 @@
   {#if registryNote}
     <p style="margin: 0 0 12px; font-size: 12.5px; color: var(--text-muted);">{registryNote}</p>
   {/if}
-  {#each groups as group}
+  {#if !visibleGroups.length}
+    <div class="empty">No catalog modules match "{search}".</div>
+  {/if}
+  {#each visibleGroups as group}
     <h4 style="margin: 14px 0 8px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted);">
       {group}
     </h4>
     <div class="grid grid-3">
-      {#each catalog.filter((c) => c.category === group) as mod (mod.id)}
+      {#each catalog.filter((c) => c.category === group && (!q || c.id.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q))) as mod (mod.id)}
         <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
             <strong style="font-size: 13px;">{mod.id}</strong>
