@@ -61,6 +61,17 @@ pub fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+pub fn const_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(data);
@@ -85,7 +96,10 @@ pub fn verify_bundle_signature(
 
     let digest = sha256_bytes(data);
     let actual_hex = hex_encode(&digest);
-    if !expected_sha256_hex.trim().eq_ignore_ascii_case(&actual_hex) {
+    if !const_time_eq(
+        expected_sha256_hex.trim().to_ascii_lowercase().as_bytes(),
+        actual_hex.as_bytes(),
+    ) {
         return Err(format!(
             "SHA-256 mismatch: expected {}, got {}",
             expected_sha256_hex.trim(),
@@ -166,24 +180,30 @@ pub fn safe_extract_tar_gz(archive_bytes: &[u8], dest_dir: &Path) -> Result<Vec<
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
         }
 
-        let size = entry.header().size().map_err(|e| format!("size error: {e}"))?;
-        total_bytes = total_bytes
-            .checked_add(size)
-            .ok_or("archive size overflow")?;
-        if total_bytes > MAX_EXTRACTED_BYTES {
-            return Err("archive exceeds MAX_EXTRACTED_BYTES".into());
+        let _declared_size = entry.header().size().map_err(|e| format!("size error: {e}"))?;
+        let mut out_file = std::fs::File::create(&out_path)
+            .map_err(|e| format!("extract create error: {e}"))?;
+        let mut chunk = [0u8; 32 * 1024];
+        loop {
+            let n = entry
+                .read(&mut chunk)
+                .map_err(|e| format!("extract read error: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total_bytes = total_bytes
+                .checked_add(n as u64)
+                .ok_or("archive size overflow")?;
+            if total_bytes > MAX_EXTRACTED_BYTES {
+                let _ = std::fs::remove_file(&out_path);
+                return Err("decompressed archive exceeds MAX_EXTRACTED_BYTES".into());
+            }
+            use std::io::Write;
+            out_file
+                .write_all(&chunk[..n])
+                .map_err(|e| format!("extract write error: {e}"))?;
         }
-
-        let mut buf = Vec::with_capacity(size.min(1024 * 1024) as usize);
-        entry
-            .by_ref()
-            .take(MAX_EXTRACTED_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("extract read error: {e}"))?;
-        if buf.len() as u64 > MAX_EXTRACTED_BYTES {
-            return Err("decompressed entry exceeds limit".into());
-        }
-        std::fs::write(&out_path, &buf).map_err(|e| format!("extract write error: {e}"))?;
+        drop(out_file);
 
         #[cfg(unix)]
         if let Ok(mode) = entry.header().mode() {
@@ -196,6 +216,27 @@ pub fn safe_extract_tar_gz(archive_bytes: &[u8], dest_dir: &Path) -> Result<Vec<
     }
 
     Ok(extracted)
+}
+
+/// Builds a compressed `.tar.gz` archive from in-memory `(name, bytes)` entries.
+pub fn build_tar_gz(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
+    let mut gz_buf = Vec::new();
+    {
+        let enc = flate2::write::GzEncoder::new(&mut gz_buf, flate2::Compression::fast());
+        let mut tar_b = tar::Builder::new(enc);
+        for (name, bytes) in entries {
+            let mut hdr = tar::Header::new_gnu();
+            hdr.set_size(bytes.len() as u64);
+            hdr.set_mode(0o644);
+            hdr.set_cksum();
+            tar_b
+                .append_data(&mut hdr, *name, *bytes)
+                .map_err(|e| e.to_string())?;
+        }
+        let enc = tar_b.into_inner().map_err(|e| e.to_string())?;
+        enc.finish().map_err(|e| e.to_string())?;
+    }
+    Ok(gz_buf)
 }
 
 #[cfg(test)]

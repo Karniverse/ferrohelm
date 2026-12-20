@@ -56,11 +56,18 @@ pub async fn serve_tls(
         tokio::select! {
             _ = &mut shutdown => break,
             accepted = listener.accept() => {
-                let (stream, _addr) = accepted?;
+                let (stream, addr) = accepted?;
                 let acceptor = acceptor.clone();
-                let svc = TowerToHyperService::new(app.clone());
+                let mut app = app.clone();
+                app = app.layer(axum::Extension(axum::extract::ConnectInfo(addr)));
+                let svc = TowerToHyperService::new(app);
                 tokio::spawn(async move {
-                    let Ok(tls_stream) = acceptor.accept(stream).await else {
+                    let Ok(Ok(tls_stream)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        acceptor.accept(stream),
+                    )
+                    .await
+                    else {
                         return;
                     };
                     let io = TokioIo::new(tls_stream);

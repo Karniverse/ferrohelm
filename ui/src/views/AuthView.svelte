@@ -2,21 +2,69 @@
   import { onMount } from 'svelte';
   import { apiFetch, fmtDateTime } from '../lib/api.js';
 
-  let { session, onLogout = () => {} } = $props();
+  let { session, onLogout = () => {}, onTotpChanged = () => {} } = $props();
 
   let currentPassword = $state('');
   let newPassword = $state('');
   let msg = $state('');
   let err = $state('');
-  let audit = $state([]);
   let busy = $state(false);
 
-  async function loadAudit() {
+  // Audit
+  let audit = $state([]);
+  let auditFilter = $state('');
+  let chainStatus = $state(null);
+
+  // Sessions & API Tokens
+  let sessions = $state([]);
+  let tokens = $state([]);
+  let newTokName = $state('');
+  let newTokRole = $state('viewer');
+  let newTokDays = $state(90);
+  let mintedToken = $state('');
+
+  // Users (Admin only)
+  let users = $state([]);
+  let newUser = $state({ username: '', password: '', role: 'operator' });
+
+  // TOTP 2FA
+  let totpSetup = $state(null);
+  let totpCode = $state('');
+  let recoveryCodes = $state([]);
+  let disablePw = $state('');
+  let disableCode = $state('');
+
+  const filteredAudit = $derived(
+    auditFilter.trim()
+      ? audit.filter((ev) => {
+          const q = auditFilter.toLowerCase();
+          return (
+            (ev.actor || '').toLowerCase().includes(q) ||
+            (ev.action || '').toLowerCase().includes(q) ||
+            (ev.detail || '').toLowerCase().includes(q)
+          );
+        })
+      : audit,
+  );
+
+  async function loadAll() {
+    const tasks = [
+      apiFetch('/api/auth/audit').then((d) => (audit = d.events || [])).catch(() => {}),
+      apiFetch('/api/auth/sessions').then((d) => (sessions = d.sessions || [])).catch(() => {}),
+      apiFetch('/api/auth/tokens').then((d) => (tokens = d.tokens || [])).catch(() => {}),
+    ];
+    if (session.role === 'admin') {
+      tasks.push(apiFetch('/api/auth/users').then((d) => (users = d.users || [])).catch(() => {}));
+    }
+    await Promise.all(tasks);
+  }
+
+  async function verifyChain() {
+    err = '';
     try {
-      const data = await apiFetch('/api/auth/audit');
-      audit = data.events || [];
-    } catch {
-      // ignore if endpoint disabled
+      chainStatus = await apiFetch('/api/auth/audit/verify');
+    } catch (ex) {
+      err = ex.message;
     }
   }
 
@@ -32,8 +80,8 @@
       });
       currentPassword = '';
       newPassword = '';
-      msg = 'Password updated (stored as Argon2id hash).';
-      loadAudit();
+      msg = 'Password updated; active sessions revoked. Please sign in again.';
+      setTimeout(onLogout, 1200);
     } catch (ex) {
       err = ex.message;
     } finally {
@@ -41,28 +89,194 @@
     }
   }
 
-  onMount(loadAudit);
+  async function startTotp() {
+    err = '';
+    msg = '';
+    recoveryCodes = [];
+    try {
+      totpSetup = await apiFetch('/api/auth/totp/setup', { method: 'POST' });
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function confirmTotp(e) {
+    e.preventDefault();
+    err = '';
+    msg = '';
+    try {
+      const res = await apiFetch('/api/auth/totp/confirm', { method: 'POST', json: { code: totpCode } });
+      recoveryCodes = res.recovery_codes || [];
+      totpSetup = null;
+      totpCode = '';
+      msg = '2FA enabled. Save these single-use recovery codes somewhere safe!';
+      onTotpChanged(true);
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function disableTotp(e) {
+    e.preventDefault();
+    err = '';
+    msg = '';
+    try {
+      await apiFetch('/api/auth/totp/disable', {
+        method: 'POST',
+        json: { current_password: disablePw, code: disableCode },
+      });
+      disablePw = '';
+      disableCode = '';
+      recoveryCodes = [];
+      msg = '2FA disabled.';
+      onTotpChanged(false);
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function revokeSess(id) {
+    err = '';
+    try {
+      await apiFetch(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function createToken(e) {
+    e.preventDefault();
+    err = '';
+    msg = '';
+    mintedToken = '';
+    try {
+      const res = await apiFetch('/api/auth/tokens', {
+        method: 'POST',
+        json: { name: newTokName.trim(), role: newTokRole, expires_days: Number(newTokDays) || 0 },
+      });
+      mintedToken = res.token;
+      newTokName = '';
+      msg = 'API token minted — copy it now; it will not be shown again.';
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function delToken(id) {
+    err = '';
+    try {
+      await apiFetch(`/api/auth/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function addUser(e) {
+    e.preventDefault();
+    err = '';
+    msg = '';
+    try {
+      await apiFetch('/api/auth/users', {
+        method: 'POST',
+        json: { username: newUser.username.trim(), password: newUser.password, role: newUser.role },
+      });
+      newUser = { username: '', password: '', role: 'operator' };
+      msg = 'User created.';
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function toggleDisableUser(u) {
+    err = '';
+    try {
+      await apiFetch(`/api/auth/users/${encodeURIComponent(u.id)}`, {
+        method: 'PATCH',
+        json: { disabled: !u.disabled },
+      });
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function removeUser(u) {
+    err = '';
+    try {
+      await apiFetch(`/api/auth/users/${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+      loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  onMount(loadAll);
 </script>
+
+{#if err}<div class="alert err">{err}</div>{/if}
+{#if msg}<div class="alert ok">{msg}</div>{/if}
 
 <div class="grid grid-2" style="margin-bottom: 14px;">
   <div class="card">
     <div class="card-head">
-      <span class="card-label">Active Session</span>
-      <span class="badge ok">Argon2id</span>
+      <span class="card-label">Current Session &amp; 2FA (TOTP)</span>
+      <div style="display: flex; gap: 6px;">
+        <span class="badge accent mono">{session.role || 'admin'}</span>
+        <span class={`badge ${session.totp_enabled ? 'ok' : 'warn'}`}>
+          {session.totp_enabled ? '2FA ON' : '2FA OFF'}
+        </span>
+      </div>
     </div>
-    <div class="mono" style="font-size: 13px; margin-bottom: 6px;">User: <strong>{session.username}</strong></div>
-    <div class="mono" style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px;">
+    <div class="mono" style="font-size: 13px; margin-bottom: 4px;">User: <strong>{session.username}</strong></div>
+    <div class="mono" style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 12px;">
       Signed in: {fmtDateTime(session.created_at_ms)}
     </div>
-    <button class="btn danger sm" onclick={onLogout}>Sign out</button>
+
+    {#if !session.totp_enabled && !totpSetup}
+      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <button class="btn primary sm" onclick={startTotp}>Enable TOTP 2FA</button>
+        <button class="btn danger sm" onclick={onLogout}>Sign out</button>
+      </div>
+    {:else if totpSetup}
+      <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px; margin-bottom: 10px;">
+        <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">Add to your authenticator app (Base32):</div>
+        <div class="mono" style="font-size: 12.5px; word-break: break-all; margin-bottom: 6px;"><strong>{totpSetup.secret_base32}</strong></div>
+        <div class="mono" style="font-size: 10.5px; color: var(--text-dim); word-break: break-all;">{totpSetup.otpauth_uri}</div>
+      </div>
+      <form onsubmit={confirmTotp} style="display: flex; gap: 6px;">
+        <input class="input mono" bind:value={totpCode} placeholder="6-digit code" inputmode="numeric" required />
+        <button class="btn primary sm" type="submit">Confirm</button>
+        <button class="btn sm" type="button" onclick={() => (totpSetup = null)}>Cancel</button>
+      </form>
+    {:else}
+      <form onsubmit={disableTotp} style="display: flex; gap: 6px; flex-wrap: wrap;">
+        <input class="input" style="max-width: 150px;" type="password" bind:value={disablePw} placeholder="Password" required />
+        <input class="input mono" style="max-width: 120px;" bind:value={disableCode} placeholder="6-digit code" required />
+        <button class="btn danger sm" type="submit">Disable 2FA</button>
+      </form>
+    {/if}
+
+    {#if recoveryCodes.length}
+      <div style="margin-top: 10px; background: var(--surface-elev); border: 1px solid var(--warn); border-radius: var(--radius-sm); padding: 10px;">
+        <div style="font-size: 11.5px; color: var(--warn); font-weight: 600; margin-bottom: 6px;">Single-use recovery codes (shown once):</div>
+        <div class="mono" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; font-size: 12px;">
+          {#each recoveryCodes as rc}<span>{rc}</span>{/each}
+        </div>
+      </div>
+    {/if}
   </div>
 
   <form class="card" onsubmit={changePassword}>
     <div class="card-head">
       <span class="card-label">Change Password</span>
+      <span class="badge ok">Argon2id</span>
     </div>
-    {#if err}<div class="alert err">{err}</div>{/if}
-    {#if msg}<div class="alert ok">{msg}</div>{/if}
     <div class="field">
       <label for="cur-pw">Current password</label>
       <input id="cur-pw" class="input" type="password" bind:value={currentPassword} required />
@@ -77,31 +291,159 @@
   </form>
 </div>
 
+<div class="grid grid-2" style="margin-bottom: 14px;">
+  <div class="card">
+    <div class="card-head">
+      <span class="card-label">Active Sessions ({sessions.length})</span>
+      <button class="btn sm" onclick={loadAll}>Refresh</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>User</th><th>IP</th><th>Last Seen</th><th>Action</th></tr></thead>
+        <tbody>
+          {#if !sessions.length}
+            <tr><td colspan="4" class="empty">No active sessions.</td></tr>
+          {:else}
+            {#each sessions as s (s.id)}
+              <tr>
+                <td class="mono">{s.username} <span class="badge">{s.role}</span></td>
+                <td class="mono" style="font-size: 11.5px; color: var(--text-muted);">{s.ip}</td>
+                <td class="mono" style="font-size: 11px; color: var(--text-muted);">{fmtDateTime(s.last_seen_ms)}</td>
+                <td>
+                  {#if s.is_current}
+                    <span class="badge ok">current</span>
+                  {:else}
+                    <button class="btn danger sm" onclick={() => revokeSess(s.id)}>Revoke</button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          {/if}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="card-label">API Tokens ({tokens.length})</span>
+      <span class="badge mono">Bearer fh_…</span>
+    </div>
+    {#if session.role !== 'viewer'}
+      <form onsubmit={createToken} style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;">
+        <input class="input" style="flex: 1; min-width: 120px;" bind:value={newTokName} placeholder="Token name" required />
+        <select class="select" style="width: 105px;" bind:value={newTokRole}>
+          <option value="viewer">viewer</option>
+          <option value="operator">operator</option>
+          {#if session.role === 'admin'}<option value="admin">admin</option>{/if}
+        </select>
+        <input class="input mono" style="width: 72px;" type="number" min="0" max="3650" bind:value={newTokDays} title="Days until expiry (0=never)" />
+        <button class="btn primary sm" type="submit">Mint</button>
+      </form>
+    {/if}
+    {#if mintedToken}
+      <div class="alert ok mono" style="word-break: break-all; font-size: 11.5px;">{mintedToken}</div>
+    {/if}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Name</th><th>Prefix</th><th>Role</th><th>Del</th></tr></thead>
+        <tbody>
+          {#if !tokens.length}
+            <tr><td colspan="4" class="empty">No API tokens created.</td></tr>
+          {:else}
+            {#each tokens as t (t.id)}
+              <tr>
+                <td>{t.name}</td>
+                <td class="mono" style="font-size: 11.5px;">{t.prefix}…</td>
+                <td><span class="badge">{t.role}</span></td>
+                <td><button class="btn danger sm" onclick={() => delToken(t.id)}>Del</button></td>
+              </tr>
+            {/each}
+          {/if}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+{#if session.role === 'admin'}
+  <div class="card" style="margin-bottom: 14px;">
+    <div class="card-head">
+      <span class="card-label">Users &amp; RBAC ({users.length})</span>
+      <span class="badge accent">admin / operator / viewer</span>
+    </div>
+    <form onsubmit={addUser} style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;">
+      <input class="input" style="max-width: 160px;" bind:value={newUser.username} placeholder="Username" required />
+      <input class="input" style="max-width: 180px;" type="password" minlength="8" bind:value={newUser.password} placeholder="Password (8+ chars)" required />
+      <select class="select" style="max-width: 120px;" bind:value={newUser.role}>
+        <option value="viewer">viewer</option>
+        <option value="operator">operator</option>
+        <option value="admin">admin</option>
+      </select>
+      <button class="btn primary sm" type="submit">Add User</button>
+    </form>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>User</th><th>Role</th><th>2FA</th><th>Status</th><th>Actions</th></tr></thead>
+        <tbody>
+          {#each users as u (u.id)}
+            <tr>
+              <td class="mono">{u.username}</td>
+              <td><span class="badge accent">{u.role}</span></td>
+              <td><span class={`badge ${u.totp_enabled ? 'ok' : ''}`}>{u.totp_enabled ? 'on' : 'off'}</span></td>
+              <td><span class={`badge ${u.disabled ? 'err' : 'ok'}`}>{u.disabled ? 'disabled' : 'active'}</span></td>
+              <td style="display: flex; gap: 5px;">
+                <button class="btn sm" onclick={() => toggleDisableUser(u)}>{u.disabled ? 'Enable' : 'Disable'}</button>
+                <button class="btn danger sm" onclick={() => removeUser(u)}>Delete</button>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  </div>
+{/if}
+
 <div class="card">
   <div class="card-head">
-    <span class="card-label">Security Audit Log (In-Memory Ring Buffer)</span>
-    <button class="btn sm" onclick={loadAudit}>Refresh</button>
+    <span class="card-label">Tamper-Evident Security Audit Log (SHA-256 Chain)</span>
+    <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+      <input class="input mono" style="max-width: 160px; padding: 4px 8px; font-size: 12px;" bind:value={auditFilter} placeholder="Filter…" aria-label="Filter audit events" />
+      <button class="btn sm" onclick={verifyChain}>Verify Chain</button>
+      <a class="btn sm" href="/api/auth/audit/export?format=json" download="ferrohelm-audit.json">JSON</a>
+      <a class="btn sm" href="/api/auth/audit/export?format=csv" download="ferrohelm-audit.csv">CSV</a>
+      <button class="btn sm" onclick={loadAll}>Refresh</button>
+    </div>
   </div>
-  <div class="table-wrap">
+  {#if chainStatus}
+    <div class={`alert ${chainStatus.ok ? 'ok' : 'err'}`}>
+      {chainStatus.ok
+        ? `Audit hash chain verified intact (${chainStatus.verified_count} events).`
+        : `Audit chain error: ${chainStatus.error}`}
+    </div>
+  {/if}
+  <div class="table-wrap" style="max-height: 360px; overflow-y: auto;">
     <table>
       <thead>
         <tr>
-          <th style="width: 170px;">Time</th>
+          <th style="width: 165px;">Time</th>
           <th style="width: 120px;">Actor</th>
           <th style="width: 160px;">Event</th>
           <th>Detail</th>
+          <th style="width: 110px;">Hash</th>
         </tr>
       </thead>
       <tbody>
-        {#if !audit.length}
-          <tr><td colspan="4" class="empty">No events recorded yet.</td></tr>
+        {#if !filteredAudit.length}
+          <tr><td colspan="5" class="empty">No matching events.</td></tr>
         {:else}
-          {#each audit as ev}
+          {#each filteredAudit as ev}
             <tr>
               <td class="mono" style="font-size: 11.5px; color: var(--text-muted);">{fmtDateTime(ev.timestamp_unix_ms)}</td>
               <td class="mono">{ev.actor}</td>
               <td><span class="badge accent">{ev.action}</span></td>
               <td class="mono" style="font-size: 12px; color: var(--text-muted);">{ev.detail}</td>
+              <td class="mono" style="font-size: 10.5px; color: var(--text-dim);" title={ev.hash}>{(ev.hash || '').slice(0, 10)}</td>
             </tr>
           {/each}
         {/if}

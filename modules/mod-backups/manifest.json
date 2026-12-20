@@ -1,0 +1,15 @@
+{
+  "id": "backups",
+  "name": "Backups",
+  "version": "0.1.0",
+  "description": "Detect rclone, restic, and borg, list rclone remote names (never secrets), inspect backup timers, and run safe connectivity checks (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "net_outbound" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

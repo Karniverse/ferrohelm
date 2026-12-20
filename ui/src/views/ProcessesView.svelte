@@ -12,6 +12,7 @@
   let msg = $state('');
   let loading = $state(false);
   let autoRefresh = $state(true);
+  let pendingKill = $state(null);
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
@@ -47,8 +48,14 @@
     }
   }
 
-  async function killProc(p) {
-    if (!confirm(`Terminate process "${p.name}" (PID ${p.pid})?`)) return;
+  function killProc(p) {
+    pendingKill = p;
+  }
+
+  async function confirmKill() {
+    const p = pendingKill;
+    if (!p) return;
+    pendingKill = null;
     msg = '';
     err = '';
     try {
@@ -58,6 +65,16 @@
     } catch (e) {
       err = e.message;
     }
+  }
+
+  function sortGlyph(key) {
+    if (sortKey !== key) return '';
+    return sortDir === 1 ? ' ▲' : ' ▼';
+  }
+
+  function ariaSort(key) {
+    if (sortKey !== key) return 'none';
+    return sortDir === 1 ? 'ascending' : 'descending';
   }
 
   $effect(() => {
@@ -84,15 +101,22 @@
 
 {#if err}<div class="alert err">{err}</div>{/if}
 {#if msg}<div class="alert ok">{msg}</div>{/if}
+{#if pendingKill}
+  <div class="alert" style="display:flex;align-items:center;gap:10px;border-color:var(--warn);background:var(--warn-soft);">
+    <span style="flex:1;">Terminate process <strong class="mono">{pendingKill.name}</strong> (PID {pendingKill.pid})?</span>
+    <button class="btn danger sm" onclick={confirmKill}>Confirm Kill</button>
+    <button class="btn sm" onclick={() => (pendingKill = null)}>Cancel</button>
+  </div>
+{/if}
 
-<div class="table-wrap" style="max-height: calc(100vh - 160px); overflow-y: auto;">
+<div class="table-wrap" style="max-height: calc(100vh - 180px); overflow-y: auto;">
   <table>
     <thead>
       <tr>
-        <th class="sortable" onclick={() => setSort('pid')}>PID</th>
-        <th class="sortable" onclick={() => setSort('name')}>Name</th>
-        <th class="sortable" onclick={() => setSort('cpu_percent')}>CPU %</th>
-        <th class="sortable" onclick={() => setSort('memory_bytes')}>Memory</th>
+        <th class="sortable" aria-sort={ariaSort('pid')} onclick={() => setSort('pid')}>PID{sortGlyph('pid')}</th>
+        <th class="sortable" aria-sort={ariaSort('name')} onclick={() => setSort('name')}>Name{sortGlyph('name')}</th>
+        <th class="sortable" aria-sort={ariaSort('cpu_percent')} onclick={() => setSort('cpu_percent')}>CPU %{sortGlyph('cpu_percent')}</th>
+        <th class="sortable" aria-sort={ariaSort('memory_bytes')} onclick={() => setSort('memory_bytes')}>Memory{sortGlyph('memory_bytes')}</th>
         <th>Status</th>
         <th style="width: 90px;">Action</th>
       </tr>
@@ -106,10 +130,13 @@
           <td class="mono">{fmtBytes(p.memory_bytes)}</td>
           <td><span class="badge">{p.status}</span></td>
           <td>
-            <button class="btn danger sm" onclick={() => killProc(p)}>Kill</button>
+            <button class="btn danger sm" disabled={p.pid <= 1} title={p.pid <= 1 ? 'Protected system PID' : 'Send SIGTERM'} onclick={() => killProc(p)}>Kill</button>
           </td>
         </tr>
       {/each}
     </tbody>
   </table>
 </div>
+{#if filtered.length > 250}
+  <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;">Showing top 250 of {filtered.length} matching processes — use the filter box to narrow results.</div>
+{/if}

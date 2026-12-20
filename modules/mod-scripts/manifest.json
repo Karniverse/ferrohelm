@@ -1,0 +1,15 @@
+{
+  "id": "scripts",
+  "name": "Signed Runbooks",
+  "version": "0.1.0",
+  "description": "Execute allowlisted Ed25519-verified argv runbooks only; unsigned inputs and shell interpreters are strictly rejected (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "process_control" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

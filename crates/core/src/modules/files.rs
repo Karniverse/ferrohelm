@@ -4,13 +4,17 @@ use crate::state::AppState;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+#[cfg(feature = "mod-auth")]
+use crate::modules::auth::{Role, Session, require_min_role};
 
 const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
@@ -155,7 +159,42 @@ struct WritePayload {
     content: String,
 }
 
-async fn write_file(State(state): State<AppState>, Json(body): Json<WritePayload>) -> Response {
+fn write_no_follow(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "refusing to write through a symlink",
+            ));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(data)?;
+    let _ = f.sync_all();
+    Ok(())
+}
+
+async fn write_file(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Json(body): Json<WritePayload>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Operator) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     let target = match resolve_inside_root(&state.config.file_root, Some(&body.path)) {
         Ok(p) => p,
         Err(m) => return err(StatusCode::FORBIDDEN, m),
@@ -165,7 +204,10 @@ async fn write_file(State(state): State<AppState>, Json(body): Json<WritePayload
             "{}.bak",
             target.file_name().unwrap_or_default().to_string_lossy()
         ));
-        if tokio::fs::copy(&target, &bak).await.is_ok() {
+        let bak_safe = std::fs::symlink_metadata(&bak)
+            .map(|m| !m.file_type().is_symlink())
+            .unwrap_or(true);
+        if bak_safe && tokio::fs::copy(&target, &bak).await.is_ok() {
             Some(display_path(&bak))
         } else {
             None
@@ -174,11 +216,17 @@ async fn write_file(State(state): State<AppState>, Json(body): Json<WritePayload
         None
     };
 
-    if let Err(e) = tokio::fs::write(&target, body.content.as_bytes()).await {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("write failed: {e}"));
+    let target_w = target.clone();
+    let content = body.content;
+    let wres = tokio::task::spawn_blocking(move || write_no_follow(&target_w, content.as_bytes())).await;
+    match wres {
+        Ok(Ok(())) => {
+            state.record_audit(&actor, "files.write", display_path(&target));
+            Json(serde_json::json!({ "ok": true, "backup": backup_path })).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::FORBIDDEN, format!("write failed: {e}")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("write task failed: {e}")),
     }
-    state.record_audit("admin", "files.write", display_path(&target));
-    Json(serde_json::json!({ "ok": true, "backup": backup_path })).into_response()
 }
 
 #[derive(Deserialize)]
@@ -187,7 +235,20 @@ struct MkdirPayload {
     name: String,
 }
 
-async fn mkdir(State(state): State<AppState>, Json(body): Json<MkdirPayload>) -> Response {
+async fn mkdir(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Json(body): Json<MkdirPayload>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Operator) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     if let Err(m) = validate_single_name(&body.name) {
         return err(StatusCode::BAD_REQUEST, m);
     }
@@ -199,11 +260,24 @@ async fn mkdir(State(state): State<AppState>, Json(body): Json<MkdirPayload>) ->
     if let Err(e) = tokio::fs::create_dir(&dest).await {
         return err(StatusCode::BAD_REQUEST, format!("mkdir failed: {e}"));
     }
-    state.record_audit("admin", "files.mkdir", display_path(&dest));
+    state.record_audit(&actor, "files.mkdir", display_path(&dest));
     Json(serde_json::json!({ "ok": true, "path": display_path(&dest) })).into_response()
 }
 
-async fn delete_entry(State(state): State<AppState>, Query(q): Query<PathQuery>) -> Response {
+async fn delete_entry(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Query(q): Query<PathQuery>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Operator) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     let canon_root = match std::fs::canonicalize(&state.config.file_root) {
         Ok(r) => r,
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "file root unavailable"),
@@ -222,7 +296,7 @@ async fn delete_entry(State(state): State<AppState>, Query(q): Query<PathQuery>)
     };
     match res {
         Ok(()) => {
-            state.record_audit("admin", "files.delete", display_path(&target));
+            state.record_audit(&actor, "files.delete", display_path(&target));
             Json(serde_json::json!({ "ok": true })).into_response()
         }
         Err(e) => err(StatusCode::BAD_REQUEST, format!("delete failed: {e}")),
@@ -237,9 +311,19 @@ struct UploadQuery {
 
 async fn upload_file(
     State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
     Query(q): Query<UploadQuery>,
     body: Bytes,
 ) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Operator) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     if let Err(m) = validate_single_name(&q.name) {
         return err(StatusCode::BAD_REQUEST, m);
     }
@@ -248,15 +332,21 @@ async fn upload_file(
         Err(m) => return err(StatusCode::FORBIDDEN, m),
     };
     let dest = dir.join(&q.name);
-    if let Err(e) = tokio::fs::write(&dest, &body).await {
-        return err(StatusCode::INTERNAL_SERVER_ERROR, format!("upload failed: {e}"));
+    let dest_w = dest.clone();
+    let len = body.len();
+    let wres = tokio::task::spawn_blocking(move || write_no_follow(&dest_w, &body)).await;
+    match wres {
+        Ok(Ok(())) => {
+            state.record_audit(
+                &actor,
+                "files.upload",
+                format!("{} ({} B)", display_path(&dest), len),
+            );
+            Json(serde_json::json!({ "ok": true, "path": display_path(&dest) })).into_response()
+        }
+        Ok(Err(e)) => err(StatusCode::FORBIDDEN, format!("upload failed: {e}")),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("upload task failed: {e}")),
     }
-    state.record_audit(
-        "admin",
-        "files.upload",
-        format!("{} ({} B)", display_path(&dest), body.len()),
-    );
-    Json(serde_json::json!({ "ok": true, "path": display_path(&dest) })).into_response()
 }
 
 async fn download_file(State(state): State<AppState>, Query(q): Query<PathQuery>) -> Response {
@@ -264,27 +354,68 @@ async fn download_file(State(state): State<AppState>, Query(q): Query<PathQuery>
         Ok(p) => p,
         Err(m) => return err(StatusCode::FORBIDDEN, m),
     };
-    if !target.is_file() {
+    let Ok(meta) = tokio::fs::metadata(&target).await else {
+        return err(StatusCode::NOT_FOUND, "file not found");
+    };
+    if !meta.is_file() {
         return err(StatusCode::NOT_FOUND, "file not found");
     }
-    match tokio::fs::read(&target).await {
-        Ok(bytes) => {
-            let fname = target
-                .file_name()
-                .map(|n| n.to_string_lossy().replace('"', "_"))
-                .unwrap_or_else(|| "download".into());
-            let disp = format!("attachment; filename=\"{fname}\"");
-            let mut resp = (StatusCode::OK, bytes).into_response();
-            resp.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            );
-            if let Ok(hv) = HeaderValue::from_str(&disp) {
-                resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+    // Stream in 64 KiB chunks when futures-util is available (prevents OOM on large downloads).
+    let Ok(file) = tokio::fs::File::open(&target).await else {
+        return err(StatusCode::INTERNAL_SERVER_ERROR, "cannot open file");
+    };
+    let fname = target
+        .file_name()
+        .map(|n| n.to_string_lossy().replace('"', "_"))
+        .unwrap_or_else(|| "download".into());
+    let disp = format!("attachment; filename=\"{fname}\"");
+
+    #[cfg(feature = "mod-vitals")]
+    {
+        use tokio::io::AsyncReadExt;
+        let stream = futures_util::stream::unfold(file, |mut f| async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            match f.read(&mut buf).await {
+                Ok(0) | Err(_) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok::<_, std::io::Error>(Bytes::from(buf)), f))
+                }
             }
-            resp
+        });
+        let mut resp = (StatusCode::OK, axum::body::Body::from_stream(stream)).into_response();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        if let Ok(hv) = HeaderValue::from_str(&disp) {
+            resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
         }
-        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("download failed: {e}")),
+        if let Ok(cl) = HeaderValue::from_str(&meta.len().to_string()) {
+            resp.headers_mut().insert(header::CONTENT_LENGTH, cl);
+        }
+        return resp;
+    }
+    #[cfg(not(feature = "mod-vitals"))]
+    {
+        drop(file);
+        if meta.len() > 16 * 1024 * 1024 {
+            return err(StatusCode::PAYLOAD_TOO_LARGE, "file exceeds 16 MiB limit");
+        }
+        match tokio::fs::read(&target).await {
+            Ok(bytes) => {
+                let mut resp = (StatusCode::OK, bytes).into_response();
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/octet-stream"),
+                );
+                if let Ok(hv) = HeaderValue::from_str(&disp) {
+                    resp.headers_mut().insert(header::CONTENT_DISPOSITION, hv);
+                }
+                resp
+            }
+            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, format!("download failed: {e}")),
+        }
     }
 }
 

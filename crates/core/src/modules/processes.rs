@@ -4,13 +4,18 @@
 use crate::state::AppState;
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Serialize;
 use std::sync::{Arc, Mutex, OnceLock};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+#[cfg(not(unix))]
+use sysinfo::Pid;
+
+#[cfg(feature = "mod-auth")]
+use crate::modules::auth::{Role, Session, require_min_role};
 
 #[derive(Serialize)]
 struct ProcessEntry {
@@ -66,15 +71,32 @@ async fn list_processes() -> Response {
     }
 }
 
-async fn kill_process(State(state): State<AppState>, Path(pid): Path<u32>) -> Response {
-    if pid == std::process::id() {
+async fn kill_process(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Path(pid): Path<u32>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Operator) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
+    if pid <= 1 || pid == std::process::id() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Refusing to kill FerroHelm's own PID" })),
+            Json(serde_json::json!({ "error": "Refusing to kill PID <= 1 or FerroHelm's own PID" })),
         )
             .into_response();
     }
 
+    #[cfg(unix)]
+    let ok = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 };
+
+    #[cfg(not(unix))]
     let ok = tokio::task::spawn_blocking(move || {
         let mut sys = System::new();
         let target = Pid::from_u32(pid);
@@ -85,7 +107,7 @@ async fn kill_process(State(state): State<AppState>, Path(pid): Path<u32>) -> Re
     .unwrap_or(false);
 
     if ok {
-        state.record_audit("admin", "process.kill", format!("Killed PID {pid}"));
+        state.record_audit(&actor, "process.kill", format!("Killed PID {pid}"));
         Json(serde_json::json!({ "ok": true, "pid": pid })).into_response()
     } else {
         (

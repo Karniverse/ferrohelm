@@ -21,9 +21,13 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
 ReadWritePaths=/var/lib/ferrohelm /run/ferrohelm
 
 # Memory guardrail
+Environment=MALLOC_ARENA_MAX=2
 MemoryMax=64M
 
 [Install]

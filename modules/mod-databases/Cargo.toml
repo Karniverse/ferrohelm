@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-databases"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for detecting SQLite, PostgreSQL, MySQL/MariaDB, and Redis and safely inspecting SQLite databases read-only."
+
+[[bin]]
+name = "ferrohelm-mod-databases"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

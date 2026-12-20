@@ -3,15 +3,22 @@
 use crate::state::AppState;
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
-use axum::response::Response;
+use axum::extract::{Extension, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde::Deserialize;
 use std::io::{Read, Write};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::sync::mpsc;
+
+#[cfg(feature = "mod-auth")]
+use crate::modules::auth::{Role, Session, require_min_role};
+
+const MAX_PTY_SESSIONS: usize = 8;
+static ACTIVE_PTYS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Deserialize)]
 struct TermQuery {
@@ -65,11 +72,19 @@ fn default_shell() -> CommandBuilder {
     }
 }
 
-struct StreamGuard(AppState);
+struct StreamGuard {
+    state: AppState,
+    child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+}
 impl Drop for StreamGuard {
     fn drop(&mut self) {
-        self.0.active_streams.fetch_sub(1, Ordering::Relaxed);
-        self.0.touch();
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        ACTIVE_PTYS.fetch_sub(1, Ordering::Relaxed);
+        self.state.active_streams.fetch_sub(1, Ordering::Relaxed);
+        self.state.touch();
     }
 }
 
@@ -79,11 +94,15 @@ async fn send_err(socket: &mut WebSocket, msg: &str) {
         .await;
 }
 
-async fn handle_socket(mut socket: WebSocket, state: AppState, cols: u16, rows: u16) {
+async fn handle_socket(mut socket: WebSocket, state: AppState, actor: String, cols: u16, rows: u16) {
     state.active_streams.fetch_add(1, Ordering::Relaxed);
+    ACTIVE_PTYS.fetch_add(1, Ordering::Relaxed);
     state.touch();
-    let _guard = StreamGuard(state.clone());
-    state.record_audit("admin", "terminal.open", format!("PTY session opened ({cols}x{rows})"));
+    let mut guard = StreamGuard {
+        state: state.clone(),
+        child: None,
+    };
+    state.record_audit(&actor, "terminal.open", format!("PTY session opened ({cols}x{rows})"));
 
     let pty_system = native_pty_system();
     let pair = match pty_system.openpty(PtySize {
@@ -99,19 +118,22 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, cols: u16, rows: 
         }
     };
 
-    let mut child = match pair.slave.spawn_command(default_shell()) {
-        Ok(c) => c,
-        Err(e) => {
+    let child = match tokio::task::spawn_blocking(move || pair.slave.spawn_command(default_shell())).await {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
             send_err(&mut socket, &format!("spawn shell failed: {e}")).await;
             return;
         }
+        Err(e) => {
+            send_err(&mut socket, &format!("spawn task failed: {e}")).await;
+            return;
+        }
     };
-    drop(pair.slave);
+    guard.child = Some(child);
 
     let mut reader = match pair.master.try_clone_reader() {
         Ok(r) => r,
         Err(e) => {
-            let _ = child.kill();
             send_err(&mut socket, &format!("pty reader failed: {e}")).await;
             return;
         }
@@ -119,7 +141,6 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, cols: u16, rows: 
     let mut writer = match pair.master.take_writer() {
         Ok(w) => w,
         Err(e) => {
-            let _ = child.kill();
             send_err(&mut socket, &format!("pty writer failed: {e}")).await;
             return;
         }
@@ -137,6 +158,17 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, cols: u16, rows: 
                     }
                 }
             }
+        }
+    });
+
+    // Dedicated blocking writer task prevents full PTY buffer from stalling single-thread Tokio.
+    let (in_tx, mut in_rx) = mpsc::channel::<Vec<u8>>(64);
+    std::thread::spawn(move || {
+        while let Some(data) = in_rx.blocking_recv() {
+            if writer.write_all(&data).is_err() {
+                break;
+            }
+            let _ = writer.flush();
         }
     });
 
@@ -158,8 +190,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, cols: u16, rows: 
                 if let Ok(parsed) = serde_json::from_str::<ClientMsg>(&text) {
                     match parsed {
                         ClientMsg::Input { data } => {
-                            let _ = writer.write_all(data.as_bytes());
-                            let _ = writer.flush();
+                            let _ = in_tx.try_send(data.into_bytes());
                         }
                         ClientMsg::Resize { cols, rows } => {
                             let _ = master.resize(PtySize {
@@ -173,28 +204,49 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, cols: u16, rows: 
                 }
             }
             Message::Binary(bytes) => {
-                let _ = writer.write_all(&bytes);
-                let _ = writer.flush();
+                let _ = in_tx.try_send(bytes.to_vec());
             }
             Message::Close(_) => break,
             _ => {}
         }
     }
 
-    let _ = child.kill();
-    let _ = child.wait();
     send_task.abort();
-    state.record_audit("admin", "terminal.close", "PTY session closed");
+    if let Some(mut c) = guard.child.take() {
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = c.kill();
+            let _ = c.wait();
+        })
+        .await;
+    }
+    state.record_audit(&actor, "terminal.close", "PTY session closed");
 }
 
 async fn ws_upgrade(
     State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
     Query(q): Query<TermQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
+    if ACTIVE_PTYS.load(Ordering::Relaxed) >= MAX_PTY_SESSIONS {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            axum::Json(serde_json::json!({ "error": "Max concurrent PTY sessions reached (8)" })),
+        )
+            .into_response();
+    }
     let cols = q.cols.unwrap_or(80).clamp(20, 500);
     let rows = q.rows.unwrap_or(24).clamp(5, 300);
-    ws.on_upgrade(move |socket| handle_socket(socket, state, cols, rows))
+    ws.on_upgrade(move |socket| handle_socket(socket, state, actor, cols, rows))
 }
 
 pub fn router() -> Router<AppState> {

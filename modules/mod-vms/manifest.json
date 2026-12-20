@@ -1,0 +1,16 @@
+{
+  "id": "vms",
+  "name": "Virtual Machines",
+  "version": "0.1.0",
+  "description": "Inspect KVM/libvirt and Hyper-V virtual machines with helper-gated lifecycle actions (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "fs_read", "path": "/dev/kvm" },
+    { "kind": "sys_privileged" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

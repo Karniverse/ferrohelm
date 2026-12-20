@@ -1,0 +1,21 @@
+{
+  "id": "web-proxy",
+  "name": "Web & Proxy",
+  "version": "0.1.0",
+  "description": "Manage Nginx, Ferron (KDL/YAML), Caddy, and Apache configs with syntax checks, Ferron doctor, and atomic helper rollback (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "fs_write", "path": "/etc/nginx/" },
+    { "kind": "fs_write", "path": "/etc/ferron/" },
+    { "kind": "fs_write", "path": "/etc/ferron.kdl" },
+    { "kind": "fs_write", "path": "/etc/ferron.yaml" },
+    { "kind": "fs_write", "path": "/etc/caddy/" },
+    { "kind": "fs_write", "path": "/etc/apache2/" },
+    { "kind": "sys_privileged" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

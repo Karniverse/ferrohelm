@@ -20,6 +20,7 @@
   let registryModules = $state([]);
   let regBusy = $state(false);
   let busy = $state(false);
+  let pendingConfirm = $state(null); // { kind: 'key'|'mod', id, label }
 
   async function fetchRegistry() {
     regBusy = true;
@@ -84,7 +85,11 @@
   }
 
   async function removeKey(key) {
-    if (!confirm('Remove this trusted signing key?')) return;
+    pendingConfirm = { kind: 'key', id: key, label: `Remove trusted signing key ${key.slice(0, 12)}…?` };
+  }
+
+  async function doRemoveKey(key) {
+    pendingConfirm = null;
     err = '';
     try {
       await apiFetch('/api/market/keys', { method: 'DELETE', json: { public_key_hex: key } });
@@ -139,7 +144,11 @@
   }
 
   async function uninstallMod(id) {
-    if (!confirm(`Uninstall external module "${id}"?`)) return;
+    pendingConfirm = { kind: 'mod', id, label: `Uninstall external module "${id}"?` };
+  }
+
+  async function doUninstallMod(id) {
+    pendingConfirm = null;
     err = '';
     msg = '';
     try {
@@ -164,6 +173,13 @@
 
 {#if err}<div class="alert err">{err}</div>{/if}
 {#if msg}<div class="alert ok">{msg}</div>{/if}
+{#if pendingConfirm}
+  <div class="alert" style="display:flex;align-items:center;gap:10px;border-color:var(--warn);background:var(--warn-soft);">
+    <span style="flex:1;">{pendingConfirm.label}</span>
+    <button class="btn danger sm" onclick={() => pendingConfirm.kind === 'key' ? doRemoveKey(pendingConfirm.id) : doUninstallMod(pendingConfirm.id)}>Confirm</button>
+    <button class="btn sm" onclick={() => (pendingConfirm = null)}>Cancel</button>
+  </div>
+{/if}
 
 <div class="card" style="margin-bottom: 14px;">
   <div class="card-head">
@@ -189,8 +205,11 @@
           </div>
           <p style="font-size: 12px; color: var(--text-muted); margin: 6px 0 8px;">{mod.description}</p>
           <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px;">
-            {#each mod.capabilities as cap}
-              <span class="badge warn mono">{cap.kind}</span>
+            {#each [...new Set(mod.capabilities.map((c) => c.kind))] as kind}
+              <span
+                class="badge warn mono"
+                title={mod.capabilities.filter((c) => c.kind === kind && c.path).map((c) => c.path).join(', ') || kind}
+              >{kind}</span>
             {/each}
           </div>
           <div style="display: flex; gap: 6px;">

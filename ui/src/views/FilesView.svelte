@@ -9,6 +9,9 @@
   let msg = $state('');
   let loading = $state(false);
   let editing = $state(null); // { path, content, saving }
+  let showMkdir = $state(false);
+  let newDirName = $state('');
+  let pendingDelete = $state(null);
   let uploadInput;
 
   async function openDir(path = '') {
@@ -62,23 +65,37 @@
     }
   }
 
-  async function createDir() {
-    const name = prompt('New folder name:');
+  function createDir() {
+    showMkdir = true;
+    newDirName = '';
+  }
+
+  async function submitMkdir(e) {
+    e.preventDefault();
+    const name = newDirName.trim();
     if (!name) return;
     err = '';
     try {
       await apiFetch('/api/files/mkdir', {
         method: 'POST',
-        json: { parent: currentPath, name: name.trim() },
+        json: { parent: currentPath, name },
       });
+      showMkdir = false;
+      newDirName = '';
       openDir(currentPath);
-    } catch (e) {
-      err = e.message;
+    } catch (ex) {
+      err = ex.message;
     }
   }
 
-  async function removeEntry(entry) {
-    if (!confirm(`Delete "${entry.name}"${entry.is_dir ? ' (empty dir or recursive)' : ''}?`)) return;
+  function removeEntry(entry) {
+    pendingDelete = entry;
+  }
+
+  async function confirmDelete() {
+    const entry = pendingDelete;
+    if (!entry) return;
+    pendingDelete = null;
     err = '';
     try {
       await apiFetch(`/api/files/delete?path=${encodeURIComponent(entry.path)}`, { method: 'DELETE' });
@@ -126,6 +143,20 @@
 
 {#if err}<div class="alert err">{err}</div>{/if}
 {#if msg}<div class="alert ok">{msg}</div>{/if}
+{#if showMkdir}
+  <form class="alert" onsubmit={submitMkdir} style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+    <input class="input mono" style="max-width:260px;" bind:value={newDirName} placeholder="New folder name…" required />
+    <button class="btn primary sm" type="submit">Create</button>
+    <button class="btn sm" type="button" onclick={() => (showMkdir = false)}>Cancel</button>
+  </form>
+{/if}
+{#if pendingDelete}
+  <div class="alert" style="display:flex;align-items:center;gap:10px;border-color:var(--warn);background:var(--warn-soft);">
+    <span style="flex:1;">Delete <strong class="mono">{pendingDelete.name}</strong>{pendingDelete.is_dir ? ' (and its contents)' : ''}?</span>
+    <button class="btn danger sm" onclick={confirmDelete}>Confirm Delete</button>
+    <button class="btn sm" onclick={() => (pendingDelete = null)}>Cancel</button>
+  </div>
+{/if}
 
 {#if editing}
   <div class="card" style="margin-bottom: 12px;">

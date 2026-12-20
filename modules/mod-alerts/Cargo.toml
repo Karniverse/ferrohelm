@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-alerts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for host metric threshold alerts with cooldowns and SSRF-hardened HTTPS webhooks/ntfy."
+
+[[bin]]
+name = "ferrohelm-mod-alerts"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

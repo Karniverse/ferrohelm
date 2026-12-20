@@ -190,6 +190,11 @@ fn systemd_listener() -> std::io::Result<Option<std::net::TcpListener>> {
     }
     // SAFETY: systemd passes the first socket-activated FD at fd 3 when LISTEN_FDS >= 1.
     let listener = unsafe { std::net::TcpListener::from_raw_fd(3) };
+    // Clear activation env vars so child processes never inherit them.
+    unsafe {
+        std::env::remove_var("LISTEN_FDS");
+        std::env::remove_var("LISTEN_PID");
+    }
     listener.set_nonblocking(true)?;
     Ok(Some(listener))
 }
@@ -206,7 +211,13 @@ async fn wait_for_shutdown(state: AppState) {
         }
         _ = async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                let limit = state.idle_exit_secs.load(Ordering::Relaxed);
+                if limit == 0 {
+                    // Sleep until settings change or process exits (no frequent wakeups at idle).
+                    state.idle_notify.notified().await;
+                    continue;
+                }
+                tokio::time::sleep(Duration::from_secs(limit.clamp(5, 30))).await;
                 if state.is_idle_expired() {
                     let secs = state.idle_exit_secs.load(Ordering::Relaxed);
                     println!("No active clients for {secs}s — exiting cleanly (zero idle).");
@@ -219,6 +230,14 @@ async fn wait_for_shutdown(state: AppState) {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    // Under glibc, force allocations >= 128 KiB to use mmap() so freed Argon2id (12 MiB)
+    // and large buffers are immediately unmapped back to the kernel instead of trapped
+    // in per-thread heap arenas.
+    #[cfg(all(unix, target_env = "gnu"))]
+    unsafe {
+        let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+
     let (mut config, settings) = match parse_args() {
         Ok(Some(pair)) => pair,
         Ok(None) => return,
@@ -289,9 +308,12 @@ async fn main() {
         if mods.is_empty() { "none".into() } else { mods.join(", ") }
     );
 
-    if let Err(e) = axum::serve(listener, app)
-        .with_graceful_shutdown(wait_for_shutdown(state))
-        .await
+    if let Err(e) = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(wait_for_shutdown(state))
+    .await
     {
         eprintln!("server error: {e}");
         std::process::exit(1);

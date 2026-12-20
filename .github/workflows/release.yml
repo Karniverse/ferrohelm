@@ -147,7 +147,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/ferrohelm" "$OUT/"
           cp "target/${{ matrix.target }}/release/ferrohelm-helper" "$OUT/"
           cp "target/${{ matrix.target }}/release/fh-sign" "$OUT/"
-          for mod in services storage network firewall containers packages users scheduler; do
+          for mod in services storage network firewall containers packages users scheduler web-proxy shares backups metrics-history alerts databases dns mail power tunnels vms apps scripts; do
             mkdir -p "$OUT/modules/mod-$mod"
             cp "target/${{ matrix.target }}/release/ferrohelm-mod-$mod" "$OUT/modules/mod-$mod/"
             cp "modules/mod-$mod/manifest.json" "modules/mod-$mod/ui.js" "$OUT/modules/mod-$mod/"
@@ -157,7 +157,7 @@ jobs:
           tar -C release -czf "release/${NAME}.tar.gz" "$NAME"
           SIZE=$(du -h "$OUT/ferrohelm" | cut -f1)
           HELP_SIZE=$(du -h "$OUT/ferrohelm-helper" | cut -f1)
-          echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\` (incl. 8 external modules)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\` (incl. 21 external modules)" >> "$GITHUB_STEP_SUMMARY"
       - name: Package zip (Windows)
         if: ${{ !matrix.use_zig }}
         shell: pwsh
@@ -168,7 +168,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$out" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/ferrohelm.exe" "$out/"
           Copy-Item "target/${{ matrix.target }}/release/fh-sign.exe" "$out/"
-          foreach ($mod in @('services','storage','network','firewall','containers','packages','users','scheduler')) {
+          foreach ($mod in @('services','storage','network','firewall','containers','packages','users','scheduler','web-proxy','shares','backups','metrics-history','alerts','databases','dns','mail','power','tunnels','vms','apps','scripts')) {
             New-Item -ItemType Directory -Force -Path "$out/modules/mod-$mod" | Out-Null
             Copy-Item "target/${{ matrix.target }}/release/ferrohelm-mod-$mod.exe" "$out/modules/mod-$mod/"
             Copy-Item "modules/mod-$mod/manifest.json", "modules/mod-$mod/ui.js" "$out/modules/mod-$mod/"
@@ -176,7 +176,7 @@ jobs:
           Copy-Item README.md, LICENSE.md "$out/"
           Compress-Archive -Path "$out/*" -DestinationPath "release/$name.zip" -Force
           $mb = [math]::Round((Get-Item "$out/ferrohelm.exe").Length / 1MB, 2)
-          "### ${{ matrix.target }} — core ``$mb MB`` (incl. 8 external modules)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "### ${{ matrix.target }} — core ``$mb MB`` (incl. 21 external modules)" | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ matrix.target }}
@@ -217,7 +217,7 @@ jobs:
           - \`ferrohelm\` (core dashboard binary with embedded Svelte 5 UI + \`xterm.js\`)
           - \`ferrohelm-helper\` (Linux socket-activated privileged helper daemon, allowlisted ops only)
           - \`fh-sign\` (Ed25519 module packager/signer CLI)
-          - \`modules/mod-services/\` (binary + \`manifest.json\` + \`ui.js\`)
+          - \`modules/mod-*\` (21 external modules: services, storage, network, firewall, containers, packages, users, scheduler, web-proxy w/ Ferron, shares, backups, metrics-history, alerts, databases, dns, mail, power, tunnels, vms, apps, scripts)
           - \`deploy/systemd/\` units (Linux archives)
 
           Verify checksums against \`SHA256SUMS.txt\`.

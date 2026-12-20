@@ -1,0 +1,16 @@
+{
+  "id": "metrics-history",
+  "name": "Metrics History",
+  "version": "0.1.0",
+  "description": "Compact binary ring-buffer history (<60 KB on disk) for CPU, RAM, swap, load average, and network throughput (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "sys_metrics" },
+    { "kind": "fs_write", "path": "./state/fh_hist.bin" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

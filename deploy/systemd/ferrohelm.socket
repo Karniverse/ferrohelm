@@ -3,7 +3,7 @@ Description=FerroHelm Web Dashboard Socket (zero-idle activation)
 Documentation=https://github.com/Karniverse/ferrohelm
 
 [Socket]
-ListenStream=9090
+ListenStream=127.0.0.1:9090
 NoDelay=true
 ReusePort=true
 

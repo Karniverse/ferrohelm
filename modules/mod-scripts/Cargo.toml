@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-scripts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for allowlisted Ed25519-verified argv runbooks (never arbitrary shells)."
+
+[[bin]]
+name = "ferrohelm-mod-scripts"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk = { workspace = true, features = ["verify"] }
+serde.workspace = true
+serde_json.workspace = true

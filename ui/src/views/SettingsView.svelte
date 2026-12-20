@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { apiFetch } from '../lib/api.js';
+  import { apiFetch, fmtUptime } from '../lib/api.js';
 
   let { onApplied = () => {} } = $props();
 
@@ -26,6 +26,8 @@
     tls_active: false,
   });
 
+  let diag = $state(null);
+  let copyMsg = $state('');
   let loading = $state(true);
   let saving = $state(false);
   let err = $state('');
@@ -46,9 +48,13 @@
     loading = true;
     err = '';
     try {
-      const data = await apiFetch('/api/settings');
+      const [data, diagRes] = await Promise.all([
+        apiFetch('/api/settings'),
+        apiFetch('/api/system/diagnostics').catch(() => null),
+      ]);
       form = { ...data.settings };
       runtime = { ...data.runtime };
+      diag = diagRes;
       const pending = [];
       if (form.bind_host !== runtime.bind_host) pending.push('bind_host');
       if (Number(form.port) !== Number(runtime.port)) pending.push('port');
@@ -87,6 +93,17 @@
       err = ex.message;
     } finally {
       saving = false;
+    }
+  }
+
+  async function copyDiag() {
+    if (!diag) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(diag, null, 2));
+      copyMsg = 'Copied diagnostics JSON.';
+      setTimeout(() => (copyMsg = ''), 2500);
+    } catch {
+      copyMsg = 'Clipboard unavailable.';
     }
   }
 
@@ -200,11 +217,47 @@
       </div>
     </div>
 
-    <div style="display: flex; align-items: center; gap: 8px;">
+    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px;">
       <button class="btn primary" type="submit" disabled={saving}>
         {saving ? 'Saving…' : 'Save Settings'}
       </button>
       <button class="btn" type="button" onclick={load} disabled={saving}>Reload</button>
     </div>
   </form>
+
+  {#if diag}
+    <div class="card">
+      <div class="card-head">
+        <span class="card-label">Self-Diagnostics &amp; Helper Status</span>
+        <div style="display: flex; gap: 6px; align-items: center;">
+          <span class={`badge ${diag.helper?.available ? 'ok' : 'warn'}`}>
+            helper: {diag.helper?.available ? 'connected' : diag.helper?.supported ? 'offline' : 'n/a'}
+          </span>
+          <button class="btn sm" type="button" onclick={copyDiag}>Copy JSON</button>
+          <a class="btn sm" href="/api/system/support-bundle" download="ferrohelm-support-bundle.tar.gz">Support Bundle</a>
+        </div>
+      </div>
+      {#if copyMsg}<div class="alert ok">{copyMsg}</div>{/if}
+      <div class="grid grid-4">
+        <div>
+          <div class="card-label">PID / Uptime</div>
+          <div class="mono" style="font-size: 13px; margin-top: 2px;">{diag.pid} · {fmtUptime(diag.uptime_ms / 1000)}</div>
+        </div>
+        <div>
+          <div class="card-label">Memory (RSS / Vm)</div>
+          <div class="mono" style="font-size: 13px; margin-top: 2px;">
+            {diag.rss_kb ? `${(diag.rss_kb / 1024).toFixed(2)} MB` : '—'} / {diag.vm_size_kb ? `${(diag.vm_size_kb / 1024).toFixed(1)} MB` : '—'}
+          </div>
+        </div>
+        <div>
+          <div class="card-label">Streams / Threads</div>
+          <div class="mono" style="font-size: 13px; margin-top: 2px;">{diag.active_streams} live · {diag.threads} thr</div>
+        </div>
+        <div>
+          <div class="card-label">Audit Chain</div>
+          <div class="mono" style="font-size: 13px; margin-top: 2px;">{diag.audit_chain?.ok ? `OK (${diag.audit_chain.count})` : 'BROKEN'}</div>
+        </div>
+      </div>
+    </div>
+  {/if}
 {/if}

@@ -4,13 +4,16 @@ use crate::state::AppState;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post};
 use ferrohelm_sdk::verify::RegistryIndex;
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+
+#[cfg(feature = "mod-auth")]
+use crate::modules::auth::{Role, Session, require_min_role};
 
 const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -22,6 +25,19 @@ fn validate_https_url(url: &str) -> Result<String, String> {
     {
         return Err("registry/bundle URL must be a valid https:// URL".into());
     }
+    let host_part = trimmed["https://".len()..]
+        .split(&['/', '?', '#', ':'][..])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host_part.is_empty()
+        || host_part == "localhost"
+        || host_part.starts_with("127.")
+        || host_part.starts_with("169.254.")
+        || host_part.starts_with('[')
+    {
+        return Err("registry/bundle URL host is blocked for SSRF safety".into());
+    }
     Ok(trimmed.to_string())
 }
 
@@ -31,6 +47,8 @@ fn fetch_https_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     cmd.args([
         "-fsSL",
         "--proto",
+        "=https",
+        "--proto-redir",
         "=https",
         "--max-time",
         "20",
@@ -96,19 +114,19 @@ async fn market_index(State(state): State<AppState>) -> Json<serde_json::Value> 
         CatalogItem { id: "packages", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["package_manage"], description: "apt / dnf / pacman / apk or winget / Windows Update." },
         CatalogItem { id: "scheduler", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "cron / systemd timers or Windows Task Scheduler." },
         CatalogItem { id: "power", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "Reboot, watchdog, CPU governor, sysctl tuning." },
-        CatalogItem { id: "web-proxy", category: "Server Stack", os: &["linux"], capabilities: &["fs_write", "sys_privileged"], description: "Nginx / Caddy / Apache vhosts, ACME SSL, pre-reload check." },
+        CatalogItem { id: "web-proxy", category: "Server Stack", os: &["linux", "windows"], capabilities: &["fs_write", "sys_privileged"], description: "Nginx / Ferron (KDL/YAML) / Caddy / Apache configs, validate & doctor checks, atomic helper rollback." },
         CatalogItem { id: "containers", category: "Server Stack", os: &["linux", "windows"], capabilities: &["container_socket"], description: "Podman / Docker via native socket API." },
         CatalogItem { id: "vms", category: "Server Stack", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "KVM / libvirt or Hyper-V." },
-        CatalogItem { id: "shares", category: "Server Stack", os: &["linux", "windows"], capabilities: &["fs_write", "sys_privileged"], description: "Samba / NFS / WebDAV / FTP or SMB shares." },
+        CatalogItem { id: "shares", category: "Server Stack", os: &["linux", "windows"], capabilities: &["fs_write", "sys_privileged"], description: "Samba (smb.conf w/ testparm rollback) / NFS (/etc/exports) or Windows SMB shares." },
         CatalogItem { id: "databases", category: "Server Stack", os: &["linux", "windows"], capabilities: &["net_outbound", "fs_read"], description: "SQLite / PostgreSQL / MySQL / Redis browser & backups." },
-        CatalogItem { id: "dns", category: "Server Stack", os: &["linux"], capabilities: &["fs_write", "sys_privileged"], description: "BIND / Unbound / AdGuard / Pi-hole." },
-        CatalogItem { id: "mail", category: "Server Stack", os: &["linux"], capabilities: &["fs_write", "sys_privileged"], description: "Postfix / Dovecot status, queue, and basics." },
-        CatalogItem { id: "backups", category: "Server Stack", os: &["linux", "windows"], capabilities: &["fs_read", "net_outbound"], description: "rclone / restic / borg scheduled snapshots." },
-        CatalogItem { id: "apps", category: "Server Stack", os: &["linux"], capabilities: &["container_socket", "sys_privileged"], description: "One-click native / Podman templates." },
-        CatalogItem { id: "metrics-history", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_metrics", "fs_write"], description: "Fixed-size ring-buffer storage for 24h / 7d / 30d graphs." },
-        CatalogItem { id: "alerts", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_metrics", "net_outbound"], description: "Threshold alerts -> Webhook, Telegram, Discord, ntfy, email." },
-        CatalogItem { id: "tunnels", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_privileged", "net_outbound"], description: "WireGuard, Tailscale, Cloudflare & SSH tunnels." },
-        CatalogItem { id: "scripts", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "Saved one-click runbooks and webhook triggers." },
+        CatalogItem { id: "dns", category: "Server Stack", os: &["linux"], capabilities: &["fs_read", "fs_write", "sys_privileged"], description: "BIND / Unbound / AdGuard / Pi-hole / systemd-resolved with rollback validators." },
+        CatalogItem { id: "mail", category: "Server Stack", os: &["linux"], capabilities: &["fs_read", "fs_write", "sys_privileged"], description: "Postfix / Dovecot status, queue viewer, and allowlisted queue controls." },
+        CatalogItem { id: "backups", category: "Server Stack", os: &["linux", "windows"], capabilities: &["net_outbound"], description: "rclone / restic / borg detection, backup timers, and safe remote checks (never reads secrets)." },
+        CatalogItem { id: "apps", category: "Server Stack", os: &["linux"], capabilities: &["container_socket", "fs_write", "sys_privileged"], description: "Podman Quadlet & native systemd template gallery (no Docker required)." },
+        CatalogItem { id: "metrics-history", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_metrics", "fs_write"], description: "Fixed-size <64 KB binary ring-buffer storage for 24h / 7d / 30d graphs." },
+        CatalogItem { id: "alerts", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_metrics", "net_outbound"], description: "Threshold alerts -> Webhook, Telegram, Discord, ntfy (cooldown deduped)." },
+        CatalogItem { id: "tunnels", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_privileged", "net_outbound"], description: "WireGuard (keys redacted), Tailscale, Cloudflare & SSH tunnels." },
+        CatalogItem { id: "scripts", category: "Ops & Alerts", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "Allowlisted Ed25519-verified one-click runbooks (never arbitrary shells)." },
     ];
 
     Json(serde_json::json!({
@@ -132,9 +150,19 @@ struct InstallQuery {
 
 async fn install_bundle(
     State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
     Query(q): Query<InstallQuery>,
     body: Bytes,
 ) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     let mgr = state.modules.clone();
     let res = tokio::task::spawn_blocking(move || mgr.install_bundle(&body, &q.sha256, &q.sig))
         .await
@@ -144,7 +172,7 @@ async fn install_bundle(
     match res {
         Ok(manifest) => {
             state.record_audit(
-                "admin",
+                &actor,
                 "market.install",
                 format!("Installed {} v{}", manifest.id, manifest.version),
             );
@@ -154,19 +182,45 @@ async fn install_bundle(
     }
 }
 
-async fn stop_module(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn stop_module(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Path(id): Path<String>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Operator) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     let mgr = state.modules.clone();
     let id_c = id.clone();
     let stopped = tokio::task::spawn_blocking(move || mgr.stop(&id_c))
         .await
         .unwrap_or(false);
     if stopped {
-        state.record_audit("admin", "market.stop", format!("Stopped module {id}"));
+        state.record_audit(&actor, "market.stop", format!("Stopped module {id}"));
     }
     Json(serde_json::json!({ "ok": true, "stopped": stopped })).into_response()
 }
 
-async fn uninstall_module(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+async fn uninstall_module(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Path(id): Path<String>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     let mgr = state.modules.clone();
     let id_c = id.clone();
     let res = tokio::task::spawn_blocking(move || mgr.uninstall(&id_c))
@@ -175,7 +229,7 @@ async fn uninstall_module(State(state): State<AppState>, Path(id): Path<String>)
         .and_then(|r| r);
     match res {
         Ok(()) => {
-            state.record_audit("admin", "market.uninstall", format!("Removed module {id}"));
+            state.record_audit(&actor, "market.uninstall", format!("Removed module {id}"));
             Json(serde_json::json!({ "ok": true })).into_response()
         }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
@@ -191,22 +245,48 @@ async fn get_keys(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({ "keys": state.modules.all_trusted_keys() }))
 }
 
-async fn add_key(State(state): State<AppState>, Json(body): Json<KeyPayload>) -> Response {
+async fn add_key(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Json(body): Json<KeyPayload>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     match state.modules.add_trusted_key(&body.public_key_hex) {
         Ok(()) => {
             let prefix: String = body.public_key_hex.trim().chars().take(12).collect();
-            state.record_audit("admin", "market.key_add", format!("Trusted Ed25519 key {prefix}..."));
+            state.record_audit(&actor, "market.key_add", format!("Trusted Ed25519 key {prefix}..."));
             Json(serde_json::json!({ "ok": true, "keys": state.modules.all_trusted_keys() })).into_response()
         }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
-async fn delete_key(State(state): State<AppState>, Json(body): Json<KeyPayload>) -> Response {
+async fn delete_key(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Json(body): Json<KeyPayload>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     match state.modules.remove_trusted_key(&body.public_key_hex) {
         Ok(()) => {
             let prefix: String = body.public_key_hex.trim().chars().take(12).collect();
-            state.record_audit("admin", "market.key_remove", format!("Removed Ed25519 key {prefix}..."));
+            state.record_audit(&actor, "market.key_remove", format!("Removed Ed25519 key {prefix}..."));
             Json(serde_json::json!({ "ok": true, "keys": state.modules.all_trusted_keys() })).into_response()
         }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
@@ -313,8 +393,18 @@ struct RemoteInstallPayload {
 
 async fn install_remote(
     State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
     Json(body): Json<RemoteInstallPayload>,
 ) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     let mgr = state.modules.clone();
     let res = tokio::task::spawn_blocking(move || {
         let bytes = fetch_https_bytes(&body.url, MAX_BUNDLE_BYTES)?;
@@ -327,7 +417,7 @@ async fn install_remote(
     match res {
         Ok(manifest) => {
             state.record_audit(
-                "admin",
+                &actor,
                 "market.install_remote",
                 format!("Installed {} v{} from registry", manifest.id, manifest.version),
             );

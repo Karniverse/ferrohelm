@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-backups"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for rclone, restic, and borg backup visibility and safe remote checks."
+
+[[bin]]
+name = "ferrohelm-mod-backups"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

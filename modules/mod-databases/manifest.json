@@ -1,0 +1,16 @@
+{
+  "id": "databases",
+  "name": "Databases",
+  "version": "0.1.0",
+  "description": "Detect SQLite, PostgreSQL, MySQL/MariaDB, and Redis binaries and services (never reads passwords or .pgpass), plus read-only SQLite table and row preview (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "fs_read", "path": "/var/lib" },
+    { "kind": "ipc_dbus" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

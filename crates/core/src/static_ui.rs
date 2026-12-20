@@ -1,6 +1,8 @@
 //! Embedded static Svelte 5 UI shell with strict security headers and SPA fallback.
 
-use axum::http::{HeaderValue, StatusCode, Uri, header};
+#[cfg(feature = "embed-ui")]
+use axum::body::Bytes;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 
 #[cfg(feature = "embed-ui")]
@@ -25,7 +27,7 @@ fn mime_for(path: &str) -> &'static str {
     }
 }
 
-pub fn apply_security_headers(resp: &mut Response) {
+pub fn apply_security_headers_with_tls(resp: &mut Response, tls_active: bool) {
     let h = resp.headers_mut();
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -37,15 +39,36 @@ pub fn apply_security_headers(resp: &mut Response) {
         HeaderValue::from_static("same-origin"),
     );
     h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'",
-        ),
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"),
     );
+    h.insert(
+        header::HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    h.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    let csp = if tls_active {
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    } else {
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    };
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(csp),
+    );
+    if tls_active {
+        h.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
 }
 
 #[cfg(feature = "embed-ui")]
-pub async fn serve(uri: Uri) -> Response {
+pub async fn serve(uri: Uri, req_headers: HeaderMap) -> Response {
     let raw = uri.path().trim_start_matches('/');
     let req_path = if raw.is_empty() { "index.html" } else { raw };
 
@@ -66,10 +89,35 @@ pub async fn serve(uri: Uri) -> Response {
         }
     };
 
+    let sha = asset.metadata.sha256_hash();
+    let etag = format!(
+        "\"{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}\"",
+        sha[0], sha[1], sha[2], sha[3], sha[4], sha[5], sha[6], sha[7]
+    );
     let cache = if served_path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
+    };
+
+    if req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim() == etag)
+        .unwrap_or(false)
+    {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(ev) = HeaderValue::from_str(&etag) {
+            resp.headers_mut().insert(header::ETAG, ev);
+        }
+        resp.headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+        return resp;
+    }
+
+    let body = match asset.data {
+        std::borrow::Cow::Borrowed(slice) => Bytes::from_static(slice),
+        std::borrow::Cow::Owned(vec) => Bytes::from(vec),
     };
 
     let mut resp = (
@@ -78,20 +126,20 @@ pub async fn serve(uri: Uri) -> Response {
             (header::CONTENT_TYPE, HeaderValue::from_static(mime_for(served_path))),
             (header::CACHE_CONTROL, HeaderValue::from_static(cache)),
         ],
-        asset.data.into_owned(),
+        body,
     )
         .into_response();
-    apply_security_headers(&mut resp);
+    if let Ok(ev) = HeaderValue::from_str(&etag) {
+        resp.headers_mut().insert(header::ETAG, ev);
+    }
     resp
 }
 
 #[cfg(not(feature = "embed-ui"))]
-pub async fn serve(_uri: Uri) -> Response {
-    let mut resp = (
+pub async fn serve(_uri: Uri, _req_headers: HeaderMap) -> Response {
+    (
         StatusCode::OK,
         "FerroHelm core running without embedded UI (build with --features embed-ui).",
     )
-        .into_response();
-    apply_security_headers(&mut resp);
-    resp
+        .into_response()
 }

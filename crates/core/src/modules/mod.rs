@@ -26,6 +26,7 @@ pub mod runner;
 #[cfg(feature = "mod-processes")]
 pub mod processes;
 pub mod settings;
+pub mod system_ops;
 #[cfg(feature = "mod-terminal")]
 pub mod terminal;
 #[cfg(feature = "mod-vitals")]
@@ -46,24 +47,28 @@ struct SystemInfo {
 }
 
 fn read_hostname() -> String {
-    if let Ok(h) = std::env::var("HOSTNAME") {
-        if !h.trim().is_empty() {
-            return h;
+    static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOST.get_or_init(|| {
+        if let Ok(h) = std::env::var("HOSTNAME") {
+            if !h.trim().is_empty() {
+                return h;
+            }
         }
-    }
-    if let Ok(h) = std::env::var("COMPUTERNAME") {
-        if !h.trim().is_empty() {
-            return h;
+        if let Ok(h) = std::env::var("COMPUTERNAME") {
+            if !h.trim().is_empty() {
+                return h;
+            }
         }
-    }
-    #[cfg(unix)]
-    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
-        let t = h.trim();
-        if !t.is_empty() {
-            return t.to_string();
+        #[cfg(unix)]
+        if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+            let t = h.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
         }
-    }
-    "ferrohelm-node".to_string()
+        "ferrohelm-node".to_string()
+    })
+    .clone()
 }
 
 async fn system_info(State(state): State<AppState>) -> Json<SystemInfo> {
@@ -109,11 +114,12 @@ impl Drop for RequestGuard {
 }
 
 async fn track_activity(State(state): State<AppState>, req: Request, next: Next) -> Response {
+    let tls_active = state.config.tls_active;
     state.active_requests.fetch_add(1, Ordering::Relaxed);
     state.touch();
     let _guard = RequestGuard(state);
     let mut resp = next.run(req).await;
-    static_ui::apply_security_headers(&mut resp);
+    static_ui::apply_security_headers_with_tls(&mut resp, tls_active);
     resp
 }
 
@@ -122,6 +128,7 @@ pub fn build_router(state: AppState) -> Router {
     let mut protected = Router::new()
         .route("/system/info", get(system_info))
         .route("/helper/status", get(helper_status))
+        .merge(system_ops::router())
         .merge(settings::router());
 
     #[cfg(feature = "mod-vitals")]

@@ -13,6 +13,19 @@ members = [
     "modules/mod-packages",
     "modules/mod-users",
     "modules/mod-scheduler",
+    "modules/mod-web-proxy",
+    "modules/mod-shares",
+    "modules/mod-backups",
+    "modules/mod-metrics-history",
+    "modules/mod-alerts",
+    "modules/mod-databases",
+    "modules/mod-dns",
+    "modules/mod-mail",
+    "modules/mod-power",
+    "modules/mod-tunnels",
+    "modules/mod-vms",
+    "modules/mod-apps",
+    "modules/mod-scripts",
 ]
 
 [workspace.package]

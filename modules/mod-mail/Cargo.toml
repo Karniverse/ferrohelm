@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for Postfix and Dovecot status, safe config inspection, validation, and mail queue actions."
+
+[[bin]]
+name = "ferrohelm-mod-mail"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

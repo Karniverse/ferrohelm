@@ -1,0 +1,15 @@
+{
+  "id": "tunnels",
+  "name": "Tunnels",
+  "version": "0.1.0",
+  "description": "Inspect WireGuard (redacted keys), Tailscale, Cloudflared, and active SSH tunnels with allowlisted service controls (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "sys_privileged" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

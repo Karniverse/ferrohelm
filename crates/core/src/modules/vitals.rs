@@ -6,7 +6,7 @@ use axum::Json;
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderValue, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
 use serde::Serialize;
@@ -299,7 +299,16 @@ async fn snapshot() -> Json<VitalsPayload> {
     Json(payload)
 }
 
-async fn stream(State(state): State<AppState>) -> impl IntoResponse {
+const MAX_SSE_STREAMS: usize = 16;
+
+async fn stream(State(state): State<AppState>) -> Response {
+    if state.active_streams.load(Ordering::Relaxed) >= MAX_SSE_STREAMS {
+        return (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Max concurrent SSE streams reached (16)" })),
+        )
+            .into_response();
+    }
     state.active_streams.fetch_add(1, Ordering::Relaxed);
     state.touch();
     let guard = StreamGuard(state.clone());
@@ -344,7 +353,7 @@ async fn stream(State(state): State<AppState>) -> impl IntoResponse {
                 if tx.is_closed() {
                     return;
                 }
-                let step = (wait_ms - waited).min(100);
+                let step = (wait_ms - waited).min(250);
                 std::thread::sleep(Duration::from_millis(step));
                 waited += step;
             }

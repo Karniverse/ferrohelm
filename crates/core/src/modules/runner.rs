@@ -165,8 +165,7 @@ impl ModuleManager {
         let mut keys = self.persisted_keys();
         if !keys.iter().any(|k| k.eq_ignore_ascii_case(&clean)) {
             keys.push(clean);
-            let json = serde_json::to_string_pretty(&keys).map_err(|e| e.to_string())?;
-            std::fs::write(&self.keys_path, json).map_err(|e| e.to_string())?;
+            self.write_keys_atomic(&keys)?;
         }
         Ok(())
     }
@@ -175,9 +174,26 @@ impl ModuleManager {
         let clean = key_hex.trim().to_ascii_lowercase();
         let mut keys = self.persisted_keys();
         keys.retain(|k| !k.eq_ignore_ascii_case(&clean));
-        let json = serde_json::to_string_pretty(&keys).map_err(|e| e.to_string())?;
-        std::fs::write(&self.keys_path, json).map_err(|e| e.to_string())?;
-        Ok(())
+        self.write_keys_atomic(&keys)
+    }
+
+    fn write_keys_atomic(&self, keys: &[String]) -> Result<(), String> {
+        use std::io::Write;
+        let json = serde_json::to_string_pretty(keys).map_err(|e| e.to_string())?;
+        let tmp = self.keys_path.with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut f = opts.open(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = f.sync_all();
+        drop(f);
+        std::fs::rename(&tmp, &self.keys_path).map_err(|e| e.to_string())
     }
 
     pub fn load_manifest(&self, id: &str) -> Result<ModuleManifest, String> {
@@ -258,12 +274,40 @@ impl ModuleManager {
         if !bin_path.is_file() {
             return Err(format!("module binary missing: {}", bin_path.display()));
         }
+        // Anti-tamper attestation: re-verify pinned binary SHA-256 recorded at install time.
+        let pin_path = mod_dir.join(".bin.sha256");
+        if let Ok(expected) = std::fs::read_to_string(&pin_path) {
+            let expected_trim = expected.trim();
+            if !expected_trim.is_empty() {
+                let bytes = std::fs::read(&bin_path)
+                    .map_err(|e| format!("failed reading module binary for attestation: {e}"))?;
+                let actual = ferrohelm_sdk::verify::sha256_hex(&bytes);
+                if !ferrohelm_sdk::verify::const_time_eq(
+                    expected_trim.to_ascii_lowercase().as_bytes(),
+                    actual.as_bytes(),
+                ) {
+                    return Err(format!(
+                        "binary integrity mismatch for module '{id}' — refusing to spawn (reinstall module)"
+                    ));
+                }
+            }
+        }
+
+        let state_dir = mod_dir.join("state");
+        let _ = std::fs::create_dir_all(&state_dir);
 
         let mut cmd = Command::new(&bin_path);
         cmd.current_dir(&mod_dir)
+            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::null())
+            .env("FH_STATE_DIR", &state_dir);
+        for var in ["PATH", "HOME", "USER", "LANG", "XDG_RUNTIME_DIR", "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "COMSPEC"] {
+            if let Ok(val) = std::env::var(var) {
+                cmd.env(var, val);
+            }
+        }
         // Only grant the privileged helper socket path to modules that explicitly declare SysPrivileged.
         if manifest.capabilities.contains(&Capability::SysPrivileged) {
             cmd.env("FH_HELPER_SOCKET", &self.helper_socket);
@@ -410,7 +454,7 @@ impl ModuleManager {
 
         let stage = self
             .modules_dir
-            .join(format!(".staging-{}", unix_ms()));
+            .join(format!(".staging-{}-{}", std::process::id(), unix_ms()));
         if stage.exists() {
             let _ = std::fs::remove_dir_all(&stage);
         }
@@ -442,6 +486,11 @@ impl ModuleManager {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755));
             }
+            // Pin binary SHA-256 for on-spawn tamper attestation.
+            let bin_bytes = std::fs::read(&bin).map_err(|e| format!("read bin hash: {e}"))?;
+            let bin_hash = ferrohelm_sdk::verify::sha256_hex(&bin_bytes);
+            std::fs::write(stage.join(".bin.sha256"), format!("{bin_hash}\n"))
+                .map_err(|e| format!("write bin hash pin: {e}"))?;
             Ok(m)
         })();
 
@@ -453,16 +502,38 @@ impl ModuleManager {
             }
         };
 
-        // Replace any previously installed copy cleanly.
+        // Atomic replace-then-cleanup so failed rename never leaves module deleted.
         let _ = self.stop(&manifest.id);
         let dest = self.modules_dir.join(&manifest.id);
-        if dest.exists() {
-            std::fs::remove_dir_all(&dest).map_err(|e| format!("replace old module: {e}"))?;
+        let backup = self
+            .modules_dir
+            .join(format!(".old-{}-{}", manifest.id, unix_ms()));
+        let had_old = dest.exists();
+        if had_old {
+            // Preserve per-module state directory across upgrades.
+            let old_state = dest.join("state");
+            if old_state.is_dir() {
+                let _ = std::fs::rename(&old_state, stage.join("state"));
+            }
+            std::fs::rename(&dest, &backup).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&stage);
+                format!("backup old module: {e}")
+            })?;
         }
-        std::fs::rename(&stage, &dest).map_err(|e| {
+        if let Err(e) = std::fs::rename(&stage, &dest) {
+            if had_old {
+                let _ = std::fs::rename(&backup, &dest);
+            }
             let _ = std::fs::remove_dir_all(&stage);
-            format!("finalize install: {e}")
-        })?;
+            return Err(format!("finalize install: {e}"));
+        }
+        if had_old {
+            let _ = std::fs::remove_dir_all(&backup);
+        }
+        #[cfg(all(unix, target_env = "gnu"))]
+        unsafe {
+            let _ = libc::malloc_trim(0);
+        }
         Ok(manifest)
     }
 
@@ -519,6 +590,21 @@ impl ModuleManager {
     }
 }
 
+impl Drop for ModuleManager {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.running.lock() {
+            let drained: Vec<_> = map.drain().map(|(_, v)| v).collect();
+            drop(map);
+            for rc_arc in drained {
+                if let Ok(mut r) = rc_arc.lock() {
+                    let _ = r.child.kill();
+                    let _ = r.child.wait();
+                }
+            }
+        }
+    }
+}
+
 pub fn spawn_idle_reaper(mgr: Arc<ModuleManager>) {
     tokio::spawn(async move {
         loop {
@@ -527,7 +613,7 @@ pub fn spawn_idle_reaper(mgr: Arc<ModuleManager>) {
                 // Sleep until a module actually starts (zero idle polling wakeups).
                 mgr.wake_reaper.notified().await;
             } else {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                tokio::time::sleep(Duration::from_secs(10)).await;
             }
         }
     });

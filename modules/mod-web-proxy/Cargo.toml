@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-web-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for Nginx, Ferron, Caddy, and Apache configs with validated helper rollback."
+
+[[bin]]
+name = "ferrohelm-mod-web-proxy"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

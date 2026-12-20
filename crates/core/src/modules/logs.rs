@@ -128,10 +128,14 @@ fn read_os_logs(unit: Option<&str>, limit: usize) -> Option<(&'static str, Vec<L
 async fn get_logs(State(state): State<AppState>, Query(q): Query<LogQuery>) -> Json<serde_json::Value> {
     let limit = q.limit.unwrap_or(120).clamp(1, 500);
     let unit = q.unit.clone();
-    let os_res = tokio::task::spawn_blocking(move || read_os_logs(unit.as_deref(), limit))
-        .await
-        .ok()
-        .flatten();
+    let os_res = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || read_os_logs(unit.as_deref(), limit)),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok())
+    .flatten();
 
     if let Some((source, entries)) = os_res {
         return Json(serde_json::json!({ "source": source, "entries": entries }));

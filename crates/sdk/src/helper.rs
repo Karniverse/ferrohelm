@@ -43,8 +43,36 @@ impl ServiceAction {
 #[serde(rename_all = "snake_case")]
 pub enum ConfigValidator {
     NginxTest,
+    FerronValidate,
     CaddyValidate,
+    ApacheTest,
     SambaTestparm,
+    NamedCheckConf,
+    UnboundCheckConf,
+    PostfixCheck,
+    DoveconfCheck,
+    QuadletDryRun,
+}
+
+/// Allowlisted Postfix queue actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailQueueVerb {
+    Flush,
+    Hold,
+    Release,
+    Delete,
+}
+
+/// Allowlisted KVM/libvirt VM lifecycle actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VmVerb {
+    Start,
+    Shutdown,
+    Reboot,
+    Pause,
+    Resume,
 }
 
 /// Allowlisted host power actions.
@@ -67,6 +95,9 @@ pub enum HelperOp {
     SystemdStatus {
         unit: String,
     },
+    ConfigRead {
+        path: String,
+    },
     ConfigWrite {
         path: String,
         content: String,
@@ -74,22 +105,122 @@ pub enum HelperOp {
         validator: Option<ConfigValidator>,
     },
     FirewallList,
+    MailQueueAction {
+        queue_id: String,
+        action: MailQueueVerb,
+    },
+    SetCpuGovernor {
+        policy: String,
+    },
+    SysctlSet {
+        key: String,
+        value: String,
+    },
+    VmAction {
+        name: String,
+        action: VmVerb,
+    },
     PowerAction {
         action: PowerVerb,
     },
 }
 
-/// Directory prefixes allowed for [`HelperOp::ConfigWrite`].
+/// Directory prefixes allowed for [`HelperOp::ConfigWrite`] / [`HelperOp::ConfigRead`].
 pub const ALLOWED_CONFIG_DIRS: &[&str] = &[
     "/etc/nginx/",
+    "/etc/ferron/",
     "/etc/caddy/",
     "/etc/apache2/",
     "/etc/samba/",
+    "/etc/bind/",
+    "/etc/unbound/",
+    "/etc/postfix/",
+    "/etc/dovecot/",
+    "/etc/containers/systemd/",
     "/etc/ferrohelm/",
 ];
 
-/// Exact single files allowed for [`HelperOp::ConfigWrite`].
-pub const ALLOWED_CONFIG_FILES: &[&str] = &["/etc/nftables.conf", "/etc/fstab"];
+/// Exact single files allowed for [`HelperOp::ConfigWrite`] / [`HelperOp::ConfigRead`].
+pub const ALLOWED_CONFIG_FILES: &[&str] = &[
+    "/etc/ferron.kdl",
+    "/etc/ferron.yaml",
+    "/etc/exports",
+    "/etc/nftables.conf",
+    "/etc/fstab",
+];
+
+/// Strict allowlist of tunable `sysctl` keys (no arbitrary kernel writes).
+pub const ALLOWED_SYSCTL_KEYS: &[&str] = &[
+    "vm.swappiness",
+    "vm.vfs_cache_pressure",
+    "vm.dirty_ratio",
+    "vm.dirty_background_ratio",
+    "net.core.rmem_max",
+    "net.core.wmem_max",
+    "net.core.default_qdisc",
+    "net.ipv4.tcp_congestion_control",
+    "net.ipv4.ip_forward",
+    "net.ipv6.conf.all.forwarding",
+    "fs.inotify.max_user_watches",
+];
+
+/// Validates a Postfix queue ID (hex uppercase or `"ALL"` for flush).
+pub fn validate_queue_id(id: &str) -> Result<(), &'static str> {
+    if id == "ALL" {
+        return Ok(());
+    }
+    if id.is_empty() || id.len() > 24 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err("invalid mail queue id");
+    }
+    Ok(())
+}
+
+/// Validates a safe `sysctl` key and value.
+pub fn validate_sysctl(key: &str, value: &str) -> Result<(), &'static str> {
+    if !ALLOWED_SYSCTL_KEYS.contains(&key) {
+        return Err("sysctl key is outside allowlist");
+    }
+    if value.is_empty()
+        || value.len() > 32
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("sysctl value contains disallowed characters");
+    }
+    Ok(())
+}
+
+/// Validates a safe CPU scaling governor name.
+pub fn validate_governor(policy: &str) -> Result<(), &'static str> {
+    const ALLOWED: &[&str] = &[
+        "performance",
+        "powersave",
+        "ondemand",
+        "conservative",
+        "schedutil",
+        "userspace",
+    ];
+    if ALLOWED.contains(&policy) {
+        Ok(())
+    } else {
+        Err("unsupported CPU governor policy")
+    }
+}
+
+/// Validates a KVM/libvirt VM domain name.
+pub fn validate_vm_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() || name.len() > 64 || name.starts_with('-') || name.contains("..") {
+        return Err("invalid VM name");
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("VM name contains disallowed characters");
+    }
+    Ok(())
+}
 
 /// Validates a `systemd` unit name (rejects leading `-`, slashes, spaces, shell chars).
 pub fn validate_unit_name(unit: &str) -> Result<(), &'static str> {
@@ -155,8 +286,13 @@ mod tests {
     #[test]
     fn config_path_allowlist() {
         assert!(validate_config_path("/etc/nginx/sites-available/app.conf").is_ok());
+        assert!(validate_config_path("/etc/ferron.kdl").is_ok());
+        assert!(validate_config_path("/etc/ferron.yaml").is_ok());
+        assert!(validate_config_path("/etc/ferron/ferron.kdl").is_ok());
         assert!(validate_config_path("/etc/caddy/Caddyfile").is_ok());
+        assert!(validate_config_path("/etc/apache2/sites-available/000-default.conf").is_ok());
         assert!(validate_config_path("/etc/samba/smb.conf").is_ok());
+        assert!(validate_config_path("/etc/exports").is_ok());
         assert!(validate_config_path("/etc/ferrohelm/config.toml").is_ok());
         assert!(validate_config_path("/etc/nftables.conf").is_ok());
         assert!(validate_config_path("/etc/fstab").is_ok());
@@ -168,7 +304,9 @@ mod tests {
         assert!(validate_config_path("/etc/sudoers").is_err());
         assert!(validate_config_path("/etc/ssh/sshd_config").is_err());
         assert!(validate_config_path("/etc/nginx/../../etc/shadow").is_err());
+        assert!(validate_config_path("/etc/ferron/../../etc/shadow").is_err());
         assert!(validate_config_path("/etc/nginx/").is_err());
+        assert!(validate_config_path("/etc/ferron/").is_err());
         assert!(validate_config_path("relative/nginx.conf").is_err());
         assert!(validate_config_path("/etc/auto.dir/evil").is_err());
     }

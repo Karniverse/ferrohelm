@@ -16,6 +16,9 @@ RestartSec=2s
 # Tightened sandbox — helper only needs /etc allowlisted paths and systemctl/nft.
 PrivateTmp=true
 ProtectHome=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+UMask=0077
 NoNewPrivileges=false
 MemoryMax=16M
 

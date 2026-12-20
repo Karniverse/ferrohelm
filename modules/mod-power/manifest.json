@@ -1,0 +1,18 @@
+{
+  "id": "power",
+  "name": "Power & Tuning",
+  "version": "0.1.0",
+  "description": "Manage CPU scaling governors, allowlisted sysctl parameters, watchdog and reboot-required status, and hostname-confirmed reboot or poweroff (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "fs_read", "path": "/sys/devices/system/cpu/" },
+    { "kind": "fs_read", "path": "/proc/sys/" },
+    { "kind": "fs_read", "path": "/var/run/reboot-required" },
+    { "kind": "sys_privileged" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

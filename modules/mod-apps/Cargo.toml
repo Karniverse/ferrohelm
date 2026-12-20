@@ -1,0 +1,17 @@
+[package]
+name = "ferrohelm-mod-apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "External FerroHelm module for Podman Quadlet + native systemd application templates (no Docker)."
+
+[[bin]]
+name = "ferrohelm-mod-apps"
+path = "src/main.rs"
+
+[dependencies]
+ferrohelm-sdk.workspace = true
+serde.workspace = true
+serde_json.workspace = true

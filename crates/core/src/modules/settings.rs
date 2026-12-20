@@ -7,14 +7,19 @@
 use crate::state::AppState;
 use axum::Json;
 use axum::Router;
+#[cfg(feature = "mod-auth")]
+use axum::extract::Extension;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+
+#[cfg(feature = "mod-auth")]
+use crate::modules::auth::{Role, Session, require_min_role};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -66,12 +71,18 @@ impl AppSettings {
         let tmp = data_dir.join("settings.json.tmp");
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        std::fs::write(&tmp, json)?;
+        let _ = std::fs::remove_file(&tmp);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        let _ = f.sync_all();
+        drop(f);
         std::fs::rename(&tmp, &path)
     }
 
@@ -132,8 +143,17 @@ async fn get_settings(State(state): State<AppState>) -> Json<serde_json::Value> 
 
 async fn update_settings(
     State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
     Json(mut incoming): Json<AppSettings>,
 ) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
     incoming.bind_host = incoming.bind_host.trim().to_string();
     incoming.file_root = incoming.file_root.trim().to_string();
     incoming.registry_url = incoming.registry_url.trim().to_string();
@@ -163,7 +183,7 @@ async fn update_settings(
     }
 
     state.record_audit(
-        "admin",
+        &actor,
         "settings.update",
         format!(
             "port={}, vitals={}ms, proc={}ms, mod_idle={}s, core_idle={}s",

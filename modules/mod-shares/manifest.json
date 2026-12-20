@@ -1,0 +1,17 @@
+{
+  "id": "shares",
+  "name": "File Shares",
+  "version": "0.1.0",
+  "description": "Inspect and manage Samba (smb.conf w/ testparm rollback) and NFS (/etc/exports) on Linux, or SMB shares on Windows (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "fs_write", "path": "/etc/samba/smb.conf" },
+    { "kind": "fs_write", "path": "/etc/exports" },
+    { "kind": "sys_privileged" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}
