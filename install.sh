@@ -32,9 +32,12 @@ UNINSTALL=0
 PURGE=0
 DRY_RUN=0
 ASSUME_YES=0
+FORCE_INTERACTIVE=0
 BIND_SET=0
 PORT_SET=0
 FILE_ROOT_SET=0
+MODULES_SET=0
+HELPER_SET=0
 
 TMP_DIR=""
 
@@ -90,14 +93,15 @@ OPTIONS:
   --uninstall           Stop/disable units and remove installed binaries & unit files
   --purge               With --uninstall, also delete --data-dir and ferrohelm system user
   --dry-run             Print planned actions without changing the system
-  --yes, -y             Non-interactive mode (default; safe for curl | sh)
+  --interactive, -i     Run the interactive setup wizard (auto-runs in a terminal if no flags set)
+  --yes, -y             Non-interactive mode (accept defaults without prompting)
   -h, --help            Show this help text
 
 EXAMPLES:
-  # Default hardened loopback install (recommended behind Ferron/Caddy/Nginx or SSH tunnel)
+  # One-liner (opens interactive setup wizard in a terminal, or uses defaults if non-interactive)
   curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh
 
-  # LAN install with all 21 external modules pre-installed (0 MB idle until opened)
+  # Unattended LAN install with all 21 external modules (0 MB idle until opened)
   curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | \
     sudo sh -s -- --bind 0.0.0.0 --port 9090 --modules all
 
@@ -121,17 +125,18 @@ parse_args() {
       --bind)         need_value "$@"; BIND_HOST="$2"; BIND_SET=1; shift 2 ;;
       --port)         need_value "$@"; PORT="$2"; PORT_SET=1; shift 2 ;;
       --file-root)    need_value "$@"; FILE_ROOT="$2"; FILE_ROOT_SET=1; shift 2 ;;
-      --modules)      need_value "$@"; MODULES="$2"; shift 2 ;;
+      --modules)      need_value "$@"; MODULES="$2"; MODULES_SET=1; shift 2 ;;
       --prefix)       need_value "$@"; PREFIX="$2"; shift 2 ;;
       --data-dir)     need_value "$@"; DATA_DIR="$2"; shift 2 ;;
       --archive)      need_value "$@"; ARCHIVE_PATH="$2"; shift 2 ;;
-      --no-helper)    INSTALL_HELPER=0; shift ;;
+      --no-helper)    INSTALL_HELPER=0; HELPER_SET=1; shift ;;
       --no-systemd)   USE_SYSTEMD=0; START_SERVICES=0; shift ;;
       --no-start)     START_SERVICES=0; shift ;;
       --skip-verify)  SKIP_VERIFY=1; shift ;;
       --uninstall)    UNINSTALL=1; shift ;;
       --purge)        PURGE=1; shift ;;
       --dry-run)      DRY_RUN=1; shift ;;
+      --interactive|-i) FORCE_INTERACTIVE=1; shift ;;
       --yes|-y)       ASSUME_YES=1; shift ;;
       -h|--help)      usage; exit 0 ;;
       *)              die "unknown option: $1 (try --help)" ;;
@@ -613,6 +618,80 @@ print_summary() {
   printf "  Uninstall: sudo sh install.sh --uninstall  (add --purge to remove %s)\n\n" "$DATA_DIR"
 }
 
+can_prompt_tty() {
+  [ -t 1 ] && [ -e /dev/tty ] && ( : < /dev/tty ) 2>/dev/null
+}
+
+should_run_wizard() {
+  if [ "$ASSUME_YES" -eq 1 ] || [ "$DRY_RUN" -eq 1 ] || [ "$UNINSTALL" -eq 1 ]; then
+    return 1
+  fi
+  if ! can_prompt_tty; then
+    return 1
+  fi
+  if [ "$FORCE_INTERACTIVE" -eq 1 ]; then
+    return 0
+  fi
+  # Auto-run the wizard only when the user didn't pass explicit config flags.
+  [ "$BIND_SET" -eq 0 ] && [ "$PORT_SET" -eq 0 ] && [ "$MODULES_SET" -eq 0 ] && [ "$HELPER_SET" -eq 0 ]
+}
+
+prompt_tty() {
+  printf "%s" "$1" > /dev/tty
+  IFS= read -r _ans < /dev/tty || _ans=""
+  printf '%s' "$_ans"
+}
+
+run_interactive_wizard() {
+  printf "\n"
+  info "FerroHelm Interactive Setup (press Enter to accept defaults)"
+  printf "\n"
+
+  printf "  Network access:\n"
+  printf "    1) Localhost only (127.0.0.1 — safest, use SSH tunnel or reverse proxy)\n"
+  printf "    2) LAN / All interfaces (0.0.0.0)\n"
+  ans="$(prompt_tty "  Choose [1]: ")"
+  case "$ans" in
+    2) BIND_HOST="0.0.0.0"; BIND_SET=1 ;;
+    *) BIND_HOST="127.0.0.1" ;;
+  esac
+
+  ans="$(prompt_tty "  Listen port [$PORT]: ")"
+  if [ -n "$ans" ]; then
+    case "$ans" in
+      *[!0-9]*) die "invalid port '$ans' (expected 1-65535)" ;;
+    esac
+    if [ "$ans" -lt 1 ] || [ "$ans" -gt 65535 ]; then
+      die "invalid port '$ans' (expected 1-65535)"
+    fi
+    PORT="$ans"
+    PORT_SET=1
+  fi
+
+  printf "\n  External modules (0 MB idle until opened):\n"
+  printf "    1) Core only (smallest footprint; install modules later in UI)\n"
+  printf "    2) All 21 modules pre-installed\n"
+  ans="$(prompt_tty "  Choose [1]: ")"
+  case "$ans" in
+    2) MODULES="all"; MODULES_SET=1 ;;
+    *) MODULES="none" ;;
+  esac
+
+  ans="$(prompt_tty "  Enable privileged helper daemon (ferrohelm-helper)? [Y/n]: ")"
+  case "$ans" in
+    n|N|no|NO) INSTALL_HELPER=0; HELPER_SET=1 ;;
+    *) INSTALL_HELPER=1 ;;
+  esac
+
+  printf "\n"
+  info "Summary: $(format_listen_addr "$BIND_HOST" "$PORT") | modules=$MODULES | helper=$([ "$INSTALL_HELPER" -eq 1 ] && echo yes || echo no)"
+  ans="$(prompt_tty "  Proceed with installation? [Y/n]: ")"
+  case "$ans" in
+    n|N|no|NO) info "Installation cancelled."; exit 0 ;;
+  esac
+  printf "\n"
+}
+
 main() {
   parse_args "$@"
   validate_inputs
@@ -626,6 +705,11 @@ main() {
 
   if [ "$DRY_RUN" -eq 0 ] && [ "$(id -u)" -ne 0 ]; then
     die "installation requires root privileges — run with sudo (or pass --dry-run to preview)"
+  fi
+
+  if should_run_wizard; then
+    run_interactive_wizard
+    validate_inputs
   fi
 
   if [ -n "$ARCHIVE_PATH" ]; then
