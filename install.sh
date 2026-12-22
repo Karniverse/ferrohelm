@@ -243,9 +243,10 @@ detect_downloader() {
 http_get_text() {
   url="$1"
   if [ "$DL_TOOL" = "curl" ]; then
-    curl --proto '=https' --tlsv1.2 -fsSL -H "Accept: application/vnd.github+json" "$url"
+    curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 20 --retry 2 --retry-delay 1 \
+      -fsSL -H "Accept: application/vnd.github+json" "$url"
   else
-    wget -qO- "$url"
+    wget -T 15 -t 2 -qO- "$url"
   fi
 }
 
@@ -253,9 +254,10 @@ http_download() {
   url="$1"
   dest="$2"
   if [ "$DL_TOOL" = "curl" ]; then
-    curl --proto '=https' --tlsv1.2 -fsSL -o "$dest" "$url"
+    curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 2 --retry-delay 1 \
+      -fsSL -o "$dest" "$url"
   else
-    wget -qO "$dest" "$url"
+    wget -T 30 -t 2 -qO "$dest" "$url"
   fi
 }
 
@@ -279,6 +281,7 @@ resolve_version() {
     RESOLVED_TAG="$VERSION"
     return
   fi
+  info "Resolving latest release from $REPO..."
   api_url="https://api.github.com/repos/$REPO/releases/latest"
   if resp="$(http_get_text "$api_url" 2>/dev/null)"; then
     tag="$(printf '%s' "$resp" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
