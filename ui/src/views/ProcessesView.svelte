@@ -173,24 +173,29 @@
     pendingKill = { label, pids: killable };
   }
 
-  async function confirmKill() {
+  async function confirmKill(force = false) {
     const target = pendingKill;
     if (!target) return;
     pendingKill = null;
     msg = '';
     err = '';
     let okCount = 0;
+    let helperCount = 0;
     let lastErr = '';
+    const sigLabel = force ? 'SIGKILL' : 'SIGTERM';
+    const qs = force ? '?force=1' : '';
     for (const pid of target.pids) {
       try {
-        await apiFetch(`/api/processes/${pid}/kill`, { method: 'POST' });
+        const res = await apiFetch(`/api/processes/${pid}/kill${qs}`, { method: 'POST' });
         okCount += 1;
+        if (res?.via === 'helper') helperCount += 1;
       } catch (e) {
         lastErr = e.message;
       }
     }
     if (okCount > 0) {
-      msg = `Sent SIGTERM to ${okCount} process(es) (${target.label}).`;
+      const viaNote = helperCount > 0 ? ' via privileged helper' : '';
+      msg = `Sent ${sigLabel} to ${okCount} process(es) (${target.label})${viaNote}.`;
       setTimeout(load, 400);
     }
     if (lastErr) err = lastErr;
@@ -248,9 +253,10 @@
 {#if err}<div class="alert err">{err}</div>{/if}
 {#if msg}<div class="alert ok">{msg}</div>{/if}
 {#if pendingKill}
-  <div class="alert" style="display:flex;align-items:center;gap:10px;border-color:var(--warn);background:var(--warn-soft);">
-    <span style="flex:1;">End task for <strong class="mono">{pendingKill.label}</strong>?</span>
-    <button class="btn danger sm" onclick={confirmKill}>End task</button>
+  <div class="alert" style="display:flex;align-items:center;gap:10px;border-color:var(--warn);background:var(--warn-soft);flex-wrap:wrap;">
+    <span style="flex:1;min-width:180px;">End task for <strong class="mono">{pendingKill.label}</strong>?</span>
+    <button class="btn danger sm" onclick={() => confirmKill(false)} title="Graceful stop (SIGTERM)">End task</button>
+    <button class="btn sm" style="border-color:var(--err);color:var(--err);" onclick={() => confirmKill(true)} title="Immediate stop (SIGKILL) — skips cleanup">Force kill</button>
     <button class="btn sm" onclick={() => (pendingKill = null)}>Cancel</button>
   </div>
 {/if}

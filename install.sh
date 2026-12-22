@@ -259,10 +259,10 @@ http_download() {
   url="$1"
   dest="$2"
   if [ "$DL_TOOL" = "curl" ]; then
-    curl --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 180 --retry 2 --retry-delay 1 \
+    curl --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 90 --retry 2 --retry-delay 1 \
       -fsSL -o "$dest" "$url"
   else
-    wget -T 30 -t 2 -qO "$dest" "$url"
+    wget -T 20 -t 2 -qO "$dest" "$url"
   fi
 }
 
@@ -417,7 +417,27 @@ install_bundled_modules() {
   ok "Pre-installed $installed_count external module(s) into $DATA_DIR/modules (0 MB idle until opened)."
 }
 
+preserve_existing_listen_addr() {
+  unit_dir="/etc/systemd/system"
+  if [ "$BIND_SET" -eq 0 ] && [ "$PORT_SET" -eq 0 ] && [ -f "$unit_dir/ferrohelm.socket" ]; then
+    existing_listen="$(sed -n 's/^ListenStream=//p' "$unit_dir/ferrohelm.socket" | head -n 1 | tr -d '[:space:]')"
+    case "$existing_listen" in
+      \[*\]:*)
+        BIND_HOST="$(printf '%s' "$existing_listen" | sed 's/^\[\([^]]*\)\]:.*$/\1/')"
+        PORT="$(printf '%s' "$existing_listen" | sed 's/^.*\]:\([0-9]*\)$/\1/')"
+        info "Preserving existing listen address [$BIND_HOST]:$PORT from ferrohelm.socket"
+        ;;
+      *:*)
+        BIND_HOST="$(printf '%s' "$existing_listen" | sed 's/:\([0-9]*\)$//')"
+        PORT="$(printf '%s' "$existing_listen" | sed 's/^.*:\([0-9]*\)$/\1/')"
+        info "Preserving existing listen address $BIND_HOST:$PORT from ferrohelm.socket"
+        ;;
+    esac
+  fi
+}
+
 write_systemd_units() {
+  preserve_existing_listen_addr
   listen_addr="$(format_listen_addr "$BIND_HOST" "$PORT")"
   unit_dir="/etc/systemd/system"
 
@@ -463,8 +483,6 @@ User=ferrohelm
 Group=ferrohelm
 ExecStart=$PREFIX/ferrohelm --data-dir $DATA_DIR --helper-socket $HELPER_SOCKET --idle-exit 300
 $state_dir_line
-RuntimeDirectory=ferrohelm
-RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=2s
 
@@ -476,7 +494,7 @@ ProtectHome=read-only
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UMask=0077
-ReadWritePaths=$DATA_DIR /run/ferrohelm
+ReadWritePaths=$DATA_DIR -/run/ferrohelm
 
 # Memory guardrail (ferrohelm core itself uses ~2–4 MB; headroom covers child CLIs like apt/podman/PTY)
 Environment=MALLOC_ARENA_MAX=2
@@ -515,8 +533,6 @@ After=ferrohelm-helper.socket
 Type=simple
 User=root
 ExecStart=$PREFIX/ferrohelm-helper --idle-exit 120
-RuntimeDirectory=ferrohelm
-RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=2s
 

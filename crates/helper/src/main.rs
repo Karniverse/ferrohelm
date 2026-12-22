@@ -9,7 +9,7 @@ use ferrohelm_sdk::helper::DEFAULT_HELPER_SOCKET;
 use ferrohelm_sdk::helper::{
     ConfigValidator, HelperOp, MAX_CONFIG_BYTES, MailQueueVerb, PowerVerb, VmVerb,
     validate_config_path, validate_governor, validate_package_name, validate_queue_id,
-    validate_sysctl, validate_unit_name, validate_vm_name,
+    validate_signal_pid, validate_sysctl, validate_unit_name, validate_vm_name,
 };
 #[cfg(unix)]
 use ferrohelm_sdk::rpc::{RpcError, RpcRequest, RpcResponse, decode_frame, encode_frame};
@@ -312,7 +312,7 @@ fn write_config_atomic(
 }
 
 #[cfg(unix)]
-fn dispatch(op: HelperOp) -> Result<serde_json::Value, String> {
+fn dispatch(op: HelperOp, peer_pid: u32) -> Result<serde_json::Value, String> {
     match op {
         HelperOp::Ping => Ok(json!({
             "ok": true,
@@ -462,6 +462,25 @@ fn dispatch(op: HelperOp) -> Result<serde_json::Value, String> {
         }
         HelperOp::PackageUpdate => run_pkg_update(),
         HelperOp::PackageUpgrade { packages } => run_pkg_upgrade(&packages),
+        HelperOp::ProcessSignal { pid, force } => run_process_signal(pid, force, peer_pid),
+    }
+}
+
+#[cfg(unix)]
+fn run_process_signal(pid: u32, force: bool, peer_pid: u32) -> Result<serde_json::Value, String> {
+    validate_signal_pid(pid, std::process::id(), peer_pid)?;
+    let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+    let sig_name = if force { "SIGKILL" } else { "SIGTERM" };
+    let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+    if rc == 0 {
+        Ok(json!({ "ok": true, "pid": pid, "signal": sig_name }))
+    } else {
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::ESRCH) => Err(format!("PID {pid} not found (already exited)")),
+            Some(libc::EPERM) => Err(format!("Permission denied sending {sig_name} to PID {pid}")),
+            _ => Err(format!("Failed sending {sig_name} to PID {pid}: {err}")),
+        }
     }
 }
 
@@ -589,8 +608,39 @@ fn run_pkg_upgrade(packages: &[String]) -> Result<serde_json::Value, String> {
     Ok(json!({ "ok": true, "manager": manager, "exit_code": code, "output": output, "upgraded": packages }))
 }
 
+#[cfg(target_os = "linux")]
+fn peer_cred_pid(stream: &UnixStream) -> u32 {
+    use std::os::unix::io::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut cred as *mut libc::ucred as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    if rc == 0 && cred.pid > 0 {
+        cred.pid as u32
+    } else {
+        0
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn peer_cred_pid(_stream: &UnixStream) -> u32 {
+    0
+}
+
 #[cfg(unix)]
 fn handle_client(mut stream: UnixStream) {
+    let peer_pid = peer_cred_pid(&stream);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let mut reader = match stream.try_clone() {
@@ -610,7 +660,7 @@ fn handle_client(mut stream: UnixStream) {
                 error: None,
             },
             "helper.op" => match serde_json::from_value::<HelperOp>(req.params) {
-                Ok(op) => match dispatch(op) {
+                Ok(op) => match dispatch(op, peer_pid) {
                     Ok(result) => RpcResponse {
                         id: req.id,
                         result: Some(result),

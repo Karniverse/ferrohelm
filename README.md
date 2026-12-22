@@ -113,7 +113,7 @@ curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.s
 curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh -s -- --uninstall
 ```
 
-- **Slow or stalled `curl`?** On networks with unreachable IPv6 routes, add `-4` (e.g., `curl -4 -fsSL ... | sudo sh`).
+- **Slow or stalled `curl`?** On networks with unreachable IPv6 routes, add `-4 --connect-timeout 10` (e.g., `curl -4 --connect-timeout 10 -fsSL ... | sudo sh`).
 - **Extra flags:** `--version <tag>`, `--bind <ip>`, `--port <n>`, `--file-root <path>`, `--modules <none|all|id1,id2>`, `--archive <path>`, `--prefix <dir>`, `--data-dir <dir>`, `--no-helper`, `--no-systemd`, `--no-start`, `--interactive`.
 - **What it sets up:** auto-detects `x86_64`/`aarch64`, verifies `SHA256SUMS.txt`, creates an unprivileged `ferrohelm` user, installs `ferrohelm` + `ferrohelm-helper` + `fh-sign` + hardened `systemd` socket units, and probes `/api/health`.
 - **Access:** On `127.0.0.1` (default), connect via `ssh -L 9090:127.0.0.1:9090 <user>@<server-ip>`. When exposing `0.0.0.0`, put HTTPS (Ferron/Caddy/Nginx) in front and enable Secure cookies in Settings.

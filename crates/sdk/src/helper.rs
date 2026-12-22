@@ -128,6 +128,25 @@ pub enum HelperOp {
         #[serde(default)]
         packages: Vec<String>,
     },
+    ProcessSignal {
+        pid: u32,
+        #[serde(default)]
+        force: bool,
+    },
+}
+
+/// Validates a PID before sending `SIGTERM`/`SIGKILL` from `ferrohelm-helper`.
+pub fn validate_signal_pid(pid: u32, helper_pid: u32, caller_pid: u32) -> Result<(), &'static str> {
+    if pid <= 1 {
+        return Err("refusing to signal PID <= 1");
+    }
+    if pid == helper_pid {
+        return Err("refusing to signal ferrohelm-helper itself");
+    }
+    if caller_pid > 0 && pid == caller_pid {
+        return Err("refusing to signal the calling process");
+    }
+    Ok(())
 }
 
 /// Validates a package name (rejects leading `-`, slashes, spaces, and shell chars).
@@ -345,5 +364,15 @@ mod tests {
         assert!(validate_package_name("curl;id").is_err());
         assert!(validate_package_name("../pkg").is_err());
         assert!(validate_package_name("a b").is_err());
+    }
+
+    #[test]
+    fn signal_pid_validation() {
+        assert!(validate_signal_pid(125715, 200, 100).is_ok());
+        assert!(validate_signal_pid(0, 200, 100).is_err());
+        assert!(validate_signal_pid(1, 200, 100).is_err());
+        assert!(validate_signal_pid(200, 200, 100).is_err());
+        assert!(validate_signal_pid(100, 200, 100).is_err());
+        assert!(validate_signal_pid(42, 200, 0).is_ok());
     }
 }

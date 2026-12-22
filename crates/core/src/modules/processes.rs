@@ -26,6 +26,11 @@ struct ListQuery {
     threads: Option<u8>,
 }
 
+#[derive(Deserialize, Default)]
+struct KillQuery {
+    force: Option<u8>,
+}
+
 #[derive(Serialize)]
 struct ProcessEntry {
     pid: u32,
@@ -205,6 +210,7 @@ async fn kill_process(
     State(state): State<AppState>,
     #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
     Path(pid): Path<u32>,
+    Query(q): Query<KillQuery>,
 ) -> Response {
     #[cfg(feature = "mod-auth")]
     if let Err(r) = require_min_role(&session, Role::Operator) {
@@ -223,28 +229,103 @@ async fn kill_process(
             .into_response();
     }
 
+    let force = q.force.unwrap_or(0) != 0;
+    let sig_name = if force { "SIGKILL" } else { "SIGTERM" };
+
     #[cfg(unix)]
-    let ok = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 };
+    {
+        let sig = if force { libc::SIGKILL } else { libc::SIGTERM };
+        let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+        if rc == 0 {
+            state.record_audit(&actor, "process.kill", format!("Sent {sig_name} to PID {pid} (direct)"));
+            return Json(serde_json::json!({ "ok": true, "pid": pid, "signal": sig_name, "via": "direct" }))
+                .into_response();
+        }
+        let err = std::io::Error::last_os_error();
+        match err.raw_os_error() {
+            Some(libc::ESRCH) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": format!("PID {pid} not found (already exited)") })),
+                )
+                    .into_response();
+            }
+            Some(libc::EPERM) => {
+                #[cfg(feature = "mod-auth")]
+                if let Err(r) = require_min_role(&session, Role::Admin) {
+                    return r;
+                }
+                let sock = state.config.helper_socket.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::helper_client::call_helper(
+                        &sock,
+                        &ferrohelm_sdk::helper::HelperOp::ProcessSignal { pid, force },
+                    )
+                })
+                .await;
+                return match res {
+                    Ok(Ok(_)) => {
+                        state.record_audit(
+                            &actor,
+                            "process.kill",
+                            format!("Sent {sig_name} to PID {pid} (via helper)"),
+                        );
+                        Json(serde_json::json!({ "ok": true, "pid": pid, "signal": sig_name, "via": "helper" }))
+                            .into_response()
+                    }
+                    Ok(Err(msg)) => {
+                        let status = if msg.contains("not found") {
+                            StatusCode::NOT_FOUND
+                        } else if msg.contains("helper socket unavailable") {
+                            StatusCode::BAD_GATEWAY
+                        } else {
+                            StatusCode::INTERNAL_SERVER_ERROR
+                        };
+                        (
+                            status,
+                            Json(serde_json::json!({ "error": format!("Unable to end PID {pid}: {msg}") })),
+                        )
+                            .into_response()
+                    }
+                    Err(e) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": format!("Helper task failed: {e}") })),
+                    )
+                        .into_response(),
+                };
+            }
+            _ => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": format!("Unable to send {sig_name} to PID {pid}: {err}") })),
+                )
+                    .into_response();
+            }
+        }
+    }
 
     #[cfg(not(unix))]
-    let ok = tokio::task::spawn_blocking(move || {
-        let mut sys = System::new();
-        let target = Pid::from_u32(pid);
-        sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
-        sys.process(target).map(|p| p.kill()).unwrap_or(false)
-    })
-    .await
-    .unwrap_or(false);
+    {
+        let ok = tokio::task::spawn_blocking(move || {
+            let mut sys = System::new();
+            let target = Pid::from_u32(pid);
+            sys.refresh_processes(ProcessesToUpdate::Some(&[target]), true);
+            sys.process(target).map(|p| p.kill()).unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
 
-    if ok {
-        state.record_audit(&actor, "process.kill", format!("Killed PID {pid}"));
-        Json(serde_json::json!({ "ok": true, "pid": pid })).into_response()
-    } else {
-        (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": format!("Unable to kill PID {pid} (missing or insufficient privilege)") })),
-        )
-            .into_response()
+        if ok {
+            state.record_audit(&actor, "process.kill", format!("Killed PID {pid}"));
+            Json(serde_json::json!({ "ok": true, "pid": pid, "signal": sig_name, "via": "direct" }))
+                .into_response()
+        } else {
+            (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": format!("Unable to kill PID {pid} (missing or insufficient privilege)") })),
+            )
+                .into_response()
+        }
     }
 }
 

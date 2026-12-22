@@ -8,8 +8,6 @@ After=ferrohelm-helper.socket
 Type=simple
 User=root
 ExecStart=/usr/local/bin/ferrohelm-helper --idle-exit 120
-RuntimeDirectory=ferrohelm
-RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=2s
 

@@ -11,8 +11,6 @@ User=ferrohelm
 Group=ferrohelm
 ExecStart=/usr/local/bin/ferrohelm --data-dir /var/lib/ferrohelm --helper-socket /run/ferrohelm/helper.sock --idle-exit 300
 StateDirectory=ferrohelm
-RuntimeDirectory=ferrohelm
-RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=2s
 
@@ -24,7 +22,7 @@ ProtectHome=read-only
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UMask=0077
-ReadWritePaths=/var/lib/ferrohelm /run/ferrohelm
+ReadWritePaths=/var/lib/ferrohelm -/run/ferrohelm
 
 # Memory guardrail (ferrohelm core itself uses ~2–4 MB; headroom covers child CLIs like apt/podman/PTY)
 Environment=MALLOC_ARENA_MAX=2
