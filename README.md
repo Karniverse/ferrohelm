@@ -74,6 +74,29 @@ ferrohelm/
 
 ---
 
+## Quick Install (Linux)
+
+```sh
+# Hardened loopback install (127.0.0.1:9090 + systemd socket activation + ferrohelm-helper)
+curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh
+
+# LAN install with all 21 bundled external modules pre-installed (0 MB idle until opened)
+curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | \
+  sudo sh -s -- --bind 0.0.0.0 --port 9090 --modules all
+
+# Preview without making changes (no root needed)
+curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sh -s -- --dry-run
+
+# Uninstall (keeps /var/lib/ferrohelm; add --purge to remove data and system user)
+curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh -s -- --uninstall
+```
+
+`install.sh` is strict POSIX `sh` (`curl` or `wget`), auto-detects `x86_64`/`aarch64`, resolves the latest stable release (falling back to rolling `beta`), verifies `SHA256SUMS.txt`, creates an unprivileged `ferrohelm` system user, installs `ferrohelm` + `ferrohelm-helper` + `fh-sign` + hardened `systemd` socket-activation units, and verifies `/api/health`. Useful flags: `--version`, `--bind`, `--port`, `--file-root`, `--modules <none|all|id1,id2>`, `--archive <path>`, `--no-helper`, `--no-systemd`, `--no-start`, `--prefix`, `--data-dir`.
+
+> When bound to `127.0.0.1` (default), reach it over an SSH tunnel: `ssh -L 9090:127.0.0.1:9090 <user>@<server-ip>`. When exposing on `0.0.0.0`, terminate HTTPS behind Ferron, Caddy, or Nginx and enable Secure cookies in Settings.
+
+---
+
 ## Build & Cross-Compilation
 
 ### Prerequisites
