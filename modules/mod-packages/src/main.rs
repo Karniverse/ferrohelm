@@ -4,6 +4,58 @@ use ferrohelm_sdk::rpc::{RpcError, RpcRequest, RpcResponse, decode_frame, encode
 use serde_json::{Value, json};
 use std::io;
 use std::process::Command;
+#[cfg(unix)]
+use std::sync::{Mutex, OnceLock};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+fn cached_apt_upgradable() -> Vec<Value> {
+    // Cache `apt list --upgradable` for 60s so filter queries never re-spawn ~95 MB `apt` processes.
+    const TTL: Duration = Duration::from_secs(60);
+    static CACHE: OnceLock<Mutex<Option<(Instant, Vec<Value>)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some((at, ref rows)) = *guard {
+            if at.elapsed() < TTL {
+                return rows.clone();
+            }
+        }
+    }
+
+    let Some(apt) = find_bin("apt") else {
+        return Vec::new();
+    };
+    let output = if let Some(timeout_bin) = find_bin("timeout") {
+        Command::new(timeout_bin)
+            .args(["15", &apt, "list", "--upgradable"])
+            .output()
+            .ok()
+    } else {
+        Command::new(&apt)
+            .args(["list", "--upgradable"])
+            .output()
+            .ok()
+    };
+    let Some(ok_out) = output.filter(|o| o.status.success()) else {
+        return Vec::new();
+    };
+    let rows: Vec<Value> = String::from_utf8_lossy(&ok_out.stdout)
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let (name_repo, rest) = l.split_once(' ')?;
+            let name = name_repo.split('/').next()?;
+            let next_ver = rest.split_whitespace().next().unwrap_or("");
+            Some(json!({ "name": name, "available": next_ver, "detail": rest.trim() }))
+        })
+        .collect();
+
+    if let Ok(mut guard) = lock.lock() {
+        *guard = Some((Instant::now(), rows.clone()));
+    }
+    rows
+}
 
 #[cfg(unix)]
 fn find_bin(name: &str) -> Option<String> {
@@ -39,22 +91,7 @@ fn query_packages(filter: &str) -> Value {
         let total = all.len();
         all.truncate(200);
 
-        let upgradable: Vec<Value> = find_bin("apt")
-            .and_then(|apt| Command::new(apt).args(["list", "--upgradable"]).output().ok())
-            .filter(|o| o.status.success())
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .skip(1)
-                    .filter_map(|l| {
-                        let (name_repo, rest) = l.split_once(' ')?;
-                        let name = name_repo.split('/').next()?;
-                        let next_ver = rest.split_whitespace().next().unwrap_or("");
-                        Some(json!({ "name": name, "available": next_ver, "detail": rest.trim() }))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let upgradable = cached_apt_upgradable();
 
         return json!({
             "source": "apt-dpkg",

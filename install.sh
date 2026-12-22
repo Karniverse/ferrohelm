@@ -476,9 +476,9 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 UMask=0077
 ReadWritePaths=$DATA_DIR /run/ferrohelm
 
-# Memory guardrail
+# Memory guardrail (ferrohelm core itself uses ~2–4 MB; headroom covers child CLIs like apt/podman/PTY)
 Environment=MALLOC_ARENA_MAX=2
-MemoryMax=64M
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target
@@ -525,7 +525,7 @@ LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 UMask=0077
 NoNewPrivileges=false
-MemoryMax=16M
+MemoryMax=64M
 
 [Install]
 WantedBy=multi-user.target

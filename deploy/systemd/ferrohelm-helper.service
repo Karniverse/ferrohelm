@@ -20,7 +20,7 @@ LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_NETLINK
 UMask=0077
 NoNewPrivileges=false
-MemoryMax=16M
+MemoryMax=64M
 
 [Install]
 WantedBy=multi-user.target
