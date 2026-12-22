@@ -8,6 +8,20 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 
 ---
 
+## Screenshots
+
+![FerroHelm Home & Doctor Overview](docs/screenshots/01-overview.png)
+
+| Live Vitals (Smooth Canvas Charts) | Processes (Task Manager Style) |
+|---|---|
+| ![Live Vitals](docs/screenshots/02-vitals.png) | ![Processes](docs/screenshots/03-processes.png) |
+
+| System Specs (Hardware Inventory) | Modules & Light Theme (21 Signed Modules) |
+|---|---|
+| ![System Specs](docs/screenshots/04-specs.png) | ![Modules Light Theme](docs/screenshots/05-modules-light.png) |
+
+---
+
 ## Goals & Footprint Targets
 
 | Metric | Target |

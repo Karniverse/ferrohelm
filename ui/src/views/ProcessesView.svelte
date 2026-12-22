@@ -256,10 +256,10 @@
 {/if}
 
 <div class="table-wrap" style="max-height: calc(100vh - 188px); overflow-y: auto;">
-  <table style={`table-layout: fixed; width: 100%; min-width: ${nameColWidth + 576}px;`}>
+  <table style={`table-layout: fixed; width: 100%; min-width: ${nameColWidth + 580}px;`}>
     <colgroup>
       <col style={`width: ${nameColWidth}px;`} />
-      <col style="width: 68px;" />
+      <col style="width: 72px;" />
       <col style="width: 78px;" />
       <col style="width: 96px;" />
       <col />
@@ -271,16 +271,16 @@
       <tr>
         <th
           class="sortable"
-          style="position: sticky; top: 0;"
+          style="position: sticky; top: 0; padding-right: 16px;"
           aria-sort={ariaSort('name')}
           onclick={() => setSort('name')}
-          title="Click to sort · Drag right edge to resize (double-click to reset)"
+          title="Click to sort · Drag divider to resize (double-click to reset)"
         >
           Name{sortGlyph('name')}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
-          <span class="col-resizer" onpointerdown={startResize} ondblclick={resetNameWidth}></span>
+          <span class="col-resizer" onpointerdown={startResize} ondblclick={resetNameWidth} title="Drag to resize · Double-click to reset"></span>
         </th>
-        <th class="sortable" aria-sort={ariaSort('pid')} onclick={() => setSort('pid')}>PID{sortGlyph('pid')}</th>
+        <th class="sortable" style="padding-left: 14px;" aria-sort={ariaSort('pid')} onclick={() => setSort('pid')}>PID{sortGlyph('pid')}</th>
         <th class="sortable" style="text-align: right;" aria-sort={ariaSort('cpu_percent')} onclick={() => setSort('cpu_percent')}>
           <div style="font-size: 13px; font-weight: 700; color: var(--text); line-height: 1.15;" class="mono">{totalCpuPct.toFixed(1)}%</div>
           <div style="font-size: 10px;">CPU{sortGlyph('cpu_percent')}</div>
@@ -318,7 +318,7 @@
               <span style="color: var(--text-dim); font-size: 11px; margin-left: 4px;">({r.children.length})</span>
             {/if}
           </td>
-          <td class="mono" style="color: var(--text-muted);">{multi ? '—' : r.pid}</td>
+          <td class="mono" style="color: var(--text-muted); padding-left: 14px;">{multi ? '—' : r.pid}</td>
           <td class="mono" style={`text-align: right; background: ${heatBg(r.cpu_percent, 25)};`}>
             {r.cpu_percent.toFixed(1)}%
           </td>
@@ -348,7 +348,7 @@
           {#each r.children as child (child.pid)}
             <tr style="background: var(--surface-elev);">
               <td class="mono" style="padding-left: 38px; color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title={child.name}>{child.name}</td>
-              <td class="mono" style="color: var(--text-dim); font-size: 12px;">{child.pid}</td>
+              <td class="mono" style="color: var(--text-dim); font-size: 12px; padding-left: 14px;">{child.pid}</td>
               <td class="mono" style={`text-align: right; font-size: 12px; background: ${heatBg(child.cpu_percent, 25)};`}>
                 {child.cpu_percent.toFixed(1)}%
               </td>

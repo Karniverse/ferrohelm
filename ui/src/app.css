@@ -909,26 +909,48 @@ tbody tr:hover { background: var(--surface-hover); }
   position: absolute;
   top: 0;
   right: 0;
-  width: 7px;
+  width: 10px;
   height: 100%;
   cursor: col-resize;
   user-select: none;
   touch-action: none;
+  z-index: 2;
+}
+.col-resizer::before {
+  content: '';
+  position: absolute;
+  top: 22%;
+  bottom: 22%;
+  right: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  opacity: 0.95;
+  transition: background 120ms ease, top 120ms ease, bottom 120ms ease, width 120ms ease;
 }
 .col-resizer::after {
   content: '';
   position: absolute;
-  top: 20%;
-  bottom: 20%;
-  right: 2px;
-  width: 2px;
-  border-radius: 2px;
-  background: transparent;
-  transition: background 120ms ease;
+  top: 40%;
+  bottom: 40%;
+  right: 1px;
+  width: 1px;
+  border-radius: 1px;
+  background: var(--text-dim);
+  opacity: 0.55;
+  transition: background 120ms ease, opacity 120ms ease;
+}
+th:hover .col-resizer::before,
+.col-resizer:hover::before {
+  top: 14%;
+  bottom: 14%;
+  width: 2.5px;
+  background: var(--accent);
 }
 th:hover .col-resizer::after,
 .col-resizer:hover::after {
   background: var(--accent);
+  opacity: 0.9;
 }
 
 /* Accent swatch button in Settings */
