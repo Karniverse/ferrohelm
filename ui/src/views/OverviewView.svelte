@@ -4,7 +4,7 @@
 
   let { onNavigate = () => {}, onOpenPalette = () => {} } = $props();
 
-  let doctor = $state({ score: 0, checks: [] });
+  let doctor = $state({ score: 0, checks: [], ignored_count: 0 });
   let diag = $state(null);
   let specs = $state(null);
   let sockets = $state([]);
@@ -12,6 +12,9 @@
   let socketFilter = $state('');
   let loading = $state(true);
   let err = $state('');
+  let pendingIgnore = $state(null); // doctor check object awaiting warning confirmation
+  let showIgnored = $state(false);
+  let ignoreBusy = $state(false);
 
   const WELL_KNOWN_PORTS = {
     22: { label: 'SSH', tone: 'warn' },
@@ -94,6 +97,27 @@
     }
   }
 
+  const activeChecks = $derived((doctor.checks || []).filter((c) => !c.ignored));
+  const ignoredChecks = $derived((doctor.checks || []).filter((c) => c.ignored));
+
+  async function setCheckIgnored(id, ignore) {
+    ignoreBusy = true;
+    err = '';
+    try {
+      await apiFetch('/api/system/doctor/ignore', {
+        method: 'POST',
+        json: { id, ignore },
+      });
+      pendingIgnore = null;
+      const docRes = await apiFetch('/api/system/doctor');
+      doctor = docRes;
+    } catch (e) {
+      err = e.message;
+    } finally {
+      ignoreBusy = false;
+    }
+  }
+
   onMount(loadAll);
 </script>
 
@@ -169,7 +193,10 @@
     <div>
       <div class="card-label">Doctor Score</div>
       <div class="metric-sub" style="margin-top: 2px;">
-        {doctor.checks?.filter((c) => c.status === 'ok').length || 0} / {doctor.checks?.length || 0} checks OK
+        {activeChecks.filter((c) => c.status === 'ok').length} / {activeChecks.length} checks OK
+        {#if ignoredChecks.length}
+          · <span style="color: var(--text-dim);">{ignoredChecks.length} ignored</span>
+        {/if}
       </div>
     </div>
   </div>
@@ -193,7 +220,9 @@
       </span>
     </div>
     <div class="metric-val">{diag?.helper?.helper_version || (diag?.helper?.supported ? 'off' : 'Win')}</div>
-    <div class="metric-sub mono">{diag?.helper?.supported ? diag?.helper?.socket_path : 'Windows host'}</div>
+    <div class="metric-sub mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title={diag?.helper?.supported ? diag?.helper?.socket_path : 'Windows host'}>
+      {diag?.helper?.supported ? diag?.helper?.socket_path : 'Windows host'}
+    </div>
   </div>
 
   <div class="card">
@@ -222,20 +251,52 @@
       <div class="empty">No checks reported.</div>
     {:else}
       <div style="display: flex; flex-direction: column; gap: 8px;">
-        {#each doctor.checks as chk (chk.id)}
-          <div style="display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm);">
+        {#each activeChecks as chk (chk.id)}
+          <div style="display: flex; align-items: flex-start; gap: 10px; padding: 9px 11px; background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm);">
             <span class={`badge ${chk.status === 'ok' ? 'ok' : chk.status === 'warn' ? 'warn' : 'err'}`} style="margin-top: 1px;">
               {chk.status.toUpperCase()}
             </span>
             <div style="min-width: 0; flex: 1;">
               <div style="font-weight: 600; font-size: 12.5px;">{chk.title}</div>
               <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">{chk.detail}</div>
+              {#if chk.description}
+                <div style="font-size: 11.5px; color: var(--text-dim); margin-top: 2px;">{chk.description}</div>
+              {/if}
               {#if chk.fix}
-                <div style="font-size: 11.5px; color: var(--accent); margin-top: 2px;">Fix: {chk.fix}</div>
+                <div style="font-size: 11.5px; color: var(--accent); margin-top: 3px;">Fix: {chk.fix}</div>
               {/if}
             </div>
+            {#if chk.status !== 'ok'}
+              <button
+                class="btn ghost sm"
+                style="flex-shrink: 0; align-self: center;"
+                onclick={() => (pendingIgnore = chk)}
+                title="Ignore this check after reviewing its impact"
+              >Ignore</button>
+            {/if}
           </div>
         {/each}
+        {#if ignoredChecks.length}
+          <div style="margin-top: 4px;">
+            <button class="btn ghost sm" onclick={() => (showIgnored = !showIgnored)}>
+              {showIgnored ? '▾' : '▸'} Ignored checks ({ignoredChecks.length})
+            </button>
+            {#if showIgnored}
+              <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px;">
+                {#each ignoredChecks as chk (chk.id)}
+                  <div style="display: flex; align-items: center; gap: 10px; padding: 7px 10px; background: var(--surface-elev); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); opacity: 0.85;">
+                    <span class="badge">IGNORED</span>
+                    <div style="min-width: 0; flex: 1;">
+                      <div style="font-size: 12px; font-weight: 600;">{chk.title}</div>
+                      <div class="mono" style="font-size: 11px; color: var(--text-dim);">{chk.detail}</div>
+                    </div>
+                    <button class="btn sm" disabled={ignoreBusy} onclick={() => setCheckIgnored(chk.id, false)}>Restore</button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
       </div>
     {/if}
   </div>
@@ -301,3 +362,40 @@
     </table>
   </div>
 </div>
+
+{#if pendingIgnore}
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={(e) => { if (e.target === e.currentTarget) pendingIgnore = null; }} onkeydown={(e) => { if (e.key === 'Escape') pendingIgnore = null; }}>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ignore-title">
+      <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 6px;">
+        <span class={`badge ${pendingIgnore.status === 'fail' ? 'err' : 'warn'}`}>{pendingIgnore.status.toUpperCase()}</span>
+        <h3 id="ignore-title" style="margin: 0; font-size: 15px;">Ignore "{pendingIgnore.title}"?</h3>
+      </div>
+      <div class="mono" style="font-size: 11.5px; color: var(--text-muted);">Current status: {pendingIgnore.detail}</div>
+
+      <div class="modal-section">
+        <div class="modal-section-label">What this check monitors</div>
+        <div>{pendingIgnore.description || 'Monitors host health and security posture.'}</div>
+      </div>
+
+      <div class="modal-section" style="border-color: rgba(229,169,59,0.45); background: var(--warn-soft);">
+        <div class="modal-section-label" style="color: var(--warn);">Warning — What ignoring this affects</div>
+        <div>{pendingIgnore.impact || 'Ignoring this warning removes its penalty from your Doctor Score without resolving the underlying condition.'}</div>
+      </div>
+
+      {#if pendingIgnore.fix}
+        <div class="modal-section">
+          <div class="modal-section-label">Recommended fix</div>
+          <div style="color: var(--accent);">{pendingIgnore.fix}</div>
+        </div>
+      {/if}
+
+      <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+        <button class="btn" onclick={() => (pendingIgnore = null)}>Cancel</button>
+        <button class="btn danger" disabled={ignoreBusy} onclick={() => setCheckIgnored(pendingIgnore.id, true)}>
+          {ignoreBusy ? 'Ignoring…' : 'Confirm Ignore'}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}

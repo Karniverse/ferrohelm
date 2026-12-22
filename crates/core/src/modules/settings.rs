@@ -1,8 +1,9 @@
 //! Persistent FerroHelm instance settings (`<data_dir>/settings.json`).
 //!
-//! Live-tunable settings (telemetry/process intervals, idle timeouts, theme,
-//! cookie Secure flag, registry URL) apply immediately. Listener/path fields
-//! (bind host, port, file root) persist atomically and signal `restart_required`.
+//! Live-tunable settings (telemetry/process intervals, idle timeouts, UI prefs,
+//! cookie Secure flag, registry URL, doctor ignores, module categories) apply
+//! immediately. Listener/path fields (bind host, port, file root) persist
+//! atomically and signal `restart_required`.
 
 use crate::state::AppState;
 use axum::Json;
@@ -14,12 +15,50 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "mod-auth")]
 use crate::modules::auth::{Role, Session, require_min_role};
+
+pub const VALID_CATEGORIES: &[&str] = &[
+    "Overview",
+    "Observe",
+    "System",
+    "Server Stack",
+    "Ops & Automation",
+    "Admin",
+];
+
+fn default_accent() -> String {
+    "orange".into()
+}
+fn default_font_size() -> String {
+    "md".into()
+}
+fn default_density() -> String {
+    "comfortable".into()
+}
+fn default_corner_radius() -> String {
+    "default".into()
+}
+fn default_temp_unit() -> String {
+    "c".into()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_chart_points() -> u16 {
+    60
+}
+fn default_view() -> String {
+    "overview".into()
+}
+fn default_sidebar_grouping() -> String {
+    "category".into()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +73,35 @@ pub struct AppSettings {
     pub secure_cookie: bool,
     pub theme: String,
     pub registry_url: String,
+    // UI & experience settings (all backward-compatible via serde defaults)
+    #[serde(default = "default_accent")]
+    pub accent_color: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: String,
+    #[serde(default = "default_density")]
+    pub density: String,
+    #[serde(default = "default_corner_radius")]
+    pub corner_radius: String,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default = "default_temp_unit")]
+    pub temp_unit: String,
+    #[serde(default = "default_true")]
+    pub clock_24h: bool,
+    #[serde(default = "default_chart_points")]
+    pub chart_points: u16,
+    #[serde(default = "default_view")]
+    pub default_view: String,
+    #[serde(default)]
+    pub sidebar_compact: bool,
+    #[serde(default = "default_sidebar_grouping")]
+    pub sidebar_grouping: String,
+    #[serde(default = "default_true")]
+    pub highlight_external_modules: bool,
+    #[serde(default)]
+    pub ignored_doctor_checks: Vec<String>,
+    #[serde(default)]
+    pub module_categories: BTreeMap<String, String>,
 }
 
 impl Default for AppSettings {
@@ -53,8 +121,26 @@ impl Default for AppSettings {
             secure_cookie: false,
             theme: "dark".into(),
             registry_url: String::new(),
+            accent_color: default_accent(),
+            font_size: default_font_size(),
+            density: default_density(),
+            corner_radius: default_corner_radius(),
+            reduce_motion: false,
+            temp_unit: default_temp_unit(),
+            clock_24h: true,
+            chart_points: 60,
+            default_view: default_view(),
+            sidebar_compact: false,
+            sidebar_grouping: default_sidebar_grouping(),
+            highlight_external_modules: true,
+            ignored_doctor_checks: Vec::new(),
+            module_categories: BTreeMap::new(),
         }
     }
+}
+
+pub fn is_valid_category(cat: &str) -> bool {
+    VALID_CATEGORIES.contains(&cat)
 }
 
 impl AppSettings {
@@ -109,6 +195,49 @@ impl AppSettings {
         if !matches!(self.theme.as_str(), "dark" | "light" | "system") {
             return Err("theme must be 'dark', 'light', or 'system'".into());
         }
+        if !matches!(
+            self.accent_color.as_str(),
+            "orange" | "blue" | "emerald" | "violet" | "rose" | "amber"
+        ) {
+            return Err("invalid accent_color".into());
+        }
+        if !matches!(self.font_size.as_str(), "sm" | "md" | "lg" | "xl") {
+            return Err("font_size must be 'sm', 'md', 'lg', or 'xl'".into());
+        }
+        if !matches!(self.density.as_str(), "comfortable" | "compact") {
+            return Err("density must be 'comfortable' or 'compact'".into());
+        }
+        if !matches!(self.corner_radius.as_str(), "sharp" | "default" | "rounded") {
+            return Err("corner_radius must be 'sharp', 'default', or 'rounded'".into());
+        }
+        if !matches!(self.temp_unit.as_str(), "c" | "f") {
+            return Err("temp_unit must be 'c' or 'f'".into());
+        }
+        if !matches!(self.chart_points, 30 | 60 | 120) {
+            return Err("chart_points must be 30, 60, or 120".into());
+        }
+        if !matches!(
+            self.default_view.as_str(),
+            "overview" | "specs" | "fleet" | "vitals" | "processes" | "logs" | "files" | "terminal" | "market" | "auth" | "settings"
+        ) {
+            return Err("invalid default_view".into());
+        }
+        if !matches!(self.sidebar_grouping.as_str(), "category" | "separate") {
+            return Err("sidebar_grouping must be 'category' or 'separate'".into());
+        }
+        for (mod_id, cat) in &self.module_categories {
+            if mod_id.is_empty()
+                || mod_id.len() > 64
+                || !mod_id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            {
+                return Err(format!("invalid module id '{mod_id}' in module_categories"));
+            }
+            if !cat.is_empty() && !is_valid_category(cat) {
+                return Err(format!("invalid category '{cat}' for module '{mod_id}'"));
+            }
+        }
         let root = Path::new(self.file_root.trim());
         if self.file_root.trim().is_empty() || !root.is_dir() {
             return Err("file_root must point to an existing directory".into());
@@ -129,6 +258,7 @@ async fn get_settings(State(state): State<AppState>) -> Json<serde_json::Value> 
     let settings = state.settings_snapshot();
     Json(serde_json::json!({
         "settings": settings,
+        "categories": VALID_CATEGORIES,
         "runtime": {
             "bind_host": state.config.bind.ip().to_string(),
             "port": state.config.bind.port(),
@@ -157,6 +287,9 @@ async fn update_settings(
     incoming.bind_host = incoming.bind_host.trim().to_string();
     incoming.file_root = incoming.file_root.trim().to_string();
     incoming.registry_url = incoming.registry_url.trim().to_string();
+    incoming.module_categories.retain(|_, v| !v.is_empty());
+    incoming.ignored_doctor_checks.sort();
+    incoming.ignored_doctor_checks.dedup();
 
     if let Err(e) = incoming.validate() {
         return json_err(StatusCode::BAD_REQUEST, e);
@@ -186,12 +319,14 @@ async fn update_settings(
         &actor,
         "settings.update",
         format!(
-            "port={}, vitals={}ms, proc={}ms, mod_idle={}s, core_idle={}s",
+            "port={}, theme={}, accent={}, font={}, density={}, vitals={}ms, proc={}ms",
             incoming.port,
+            incoming.theme,
+            incoming.accent_color,
+            incoming.font_size,
+            incoming.density,
             incoming.vitals_interval_ms,
             incoming.process_interval_ms,
-            incoming.mod_idle_secs,
-            incoming.idle_exit_secs
         ),
     );
 
@@ -229,5 +364,15 @@ mod tests {
         assert!(s.validate().is_err());
         s.registry_url = "https://example.com/index.json".into();
         assert!(s.validate().is_ok());
+        s.accent_color = "neon".into();
+        assert!(s.validate().is_err());
+        s.accent_color = "emerald".into();
+        s.chart_points = 45;
+        assert!(s.validate().is_err());
+        s.chart_points = 120;
+        s.module_categories.insert("services".into(), "System".into());
+        assert!(s.validate().is_ok());
+        s.module_categories.insert("../evil".into(), "System".into());
+        assert!(s.validate().is_err());
     }
 }

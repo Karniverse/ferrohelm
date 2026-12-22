@@ -12,10 +12,25 @@ use axum::extract::State;
 use axum::http::StatusCode;
 #[cfg(feature = "mod-market")]
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use serde::Serialize;
+use axum::routing::{get, post};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
+
+#[cfg(feature = "mod-auth")]
+use axum::extract::Extension;
+#[cfg(feature = "mod-auth")]
+use crate::modules::auth::{Role, Session, require_min_role};
+
+const KNOWN_DOCTOR_IDS: &[&str] = &[
+    "audit_chain",
+    "transport",
+    "helper",
+    "root_disk",
+    "systemd_failed",
+    "reboot",
+    "core_rss",
+];
 
 #[derive(Serialize)]
 struct DoctorCheck {
@@ -24,6 +39,9 @@ struct DoctorCheck {
     status: &'static str, // "ok" | "warn" | "fail"
     detail: String,
     fix: String,
+    description: &'static str,
+    impact: &'static str,
+    ignored: bool,
 }
 
 fn read_core_mem_kb() -> (u64, u64, u64) {
@@ -88,6 +106,7 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
     let tls_active = state.config.tls_active;
     let secure_cookie = state.secure_cookie.load(Ordering::Relaxed);
     let (chain_ok, chain_count, chain_err) = state.verify_audit_chain();
+    let ignored_ids = state.settings_snapshot().ignored_doctor_checks;
 
     #[cfg(feature = "mod-auth")]
     let user_count = state.auth.user_count();
@@ -97,80 +116,118 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
     let res = tokio::task::spawn_blocking(move || {
         let mut score: i32 = 100;
         let mut checks = Vec::new();
+        let is_ignored = |id: &str| ignored_ids.iter().any(|x| x == id);
 
         // 1. Audit chain integrity
-        if chain_ok {
-            checks.push(DoctorCheck {
-                id: "audit_chain",
-                title: "Audit Log Hash Chain",
-                status: "ok",
-                detail: format!("{chain_count} event(s) verified intact"),
-                fix: String::new(),
-            });
-        } else {
-            score -= 25;
-            checks.push(DoctorCheck {
-                id: "audit_chain",
-                title: "Audit Log Hash Chain",
-                status: "fail",
-                detail: chain_err.unwrap_or_else(|| "Chain verification failed".into()),
-                fix: "Inspect data/audit.jsonl for external tampering.".into(),
-            });
+        {
+            let ig = is_ignored("audit_chain");
+            if chain_ok {
+                checks.push(DoctorCheck {
+                    id: "audit_chain",
+                    title: "Audit Log Hash Chain",
+                    status: "ok",
+                    detail: format!("{chain_count} event(s) verified intact"),
+                    fix: String::new(),
+                    description: "Verifies the cryptographic SHA-256 hash link across security audit entries in data/audit.jsonl.",
+                    impact: "Ignoring a broken chain hides potential tampering or corruption in your security audit history.",
+                    ignored: ig,
+                });
+            } else {
+                if !ig {
+                    score -= 25;
+                }
+                checks.push(DoctorCheck {
+                    id: "audit_chain",
+                    title: "Audit Log Hash Chain",
+                    status: "fail",
+                    detail: chain_err.unwrap_or_else(|| "Chain verification failed".into()),
+                    fix: "Inspect data/audit.jsonl for external tampering.".into(),
+                    description: "Verifies the cryptographic SHA-256 hash link across security audit entries in data/audit.jsonl.",
+                    impact: "Ignoring a broken chain hides potential tampering or corruption in your security audit history.",
+                    ignored: ig,
+                });
+            }
         }
 
         // 2. TLS / Cookie security
-        if tls_active || secure_cookie {
-            checks.push(DoctorCheck {
-                id: "transport",
-                title: "Transport & Cookie Protection",
-                status: "ok",
-                detail: if tls_active { "TLS active + __Host- cookie + HSTS".into() } else { "Secure cookie enabled".into() },
-                fix: String::new(),
-            });
-        } else {
-            score -= 10;
-            checks.push(DoctorCheck {
-                id: "transport",
-                title: "Transport & Cookie Protection",
-                status: "warn",
-                detail: "HTTP plaintext mode (no TLS / Secure flag)".into(),
-                fix: "Terminate HTTPS via Ferron/Nginx/Caddy or pass --tls-cert/--tls-key, then enable Secure cookies in Settings.".into(),
-            });
+        {
+            let ig = is_ignored("transport");
+            if tls_active || secure_cookie {
+                checks.push(DoctorCheck {
+                    id: "transport",
+                    title: "Transport & Cookie Protection",
+                    status: "ok",
+                    detail: if tls_active { "TLS active + __Host- cookie + HSTS".into() } else { "Secure cookie enabled".into() },
+                    fix: String::new(),
+                    description: "Ensures dashboard traffic uses HTTPS/TLS and session cookies carry the Secure flag.",
+                    impact: "Ignoring this means passwords and session cookies travel in plaintext HTTP — safe only on localhost, SSH tunnels, or private VPNs like WireGuard/Tailscale.",
+                    ignored: ig,
+                });
+            } else {
+                if !ig {
+                    score -= 10;
+                }
+                checks.push(DoctorCheck {
+                    id: "transport",
+                    title: "Transport & Cookie Protection",
+                    status: "warn",
+                    detail: "HTTP plaintext mode (no TLS / Secure flag)".into(),
+                    fix: "Terminate HTTPS via Ferron/Nginx/Caddy or pass --tls-cert/--tls-key, then enable Secure cookies in Settings.".into(),
+                    description: "Ensures dashboard traffic uses HTTPS/TLS and session cookies carry the Secure flag.",
+                    impact: "Ignoring this means passwords and session cookies travel in plaintext HTTP — safe only on localhost, SSH tunnels, or private VPNs like WireGuard/Tailscale.",
+                    ignored: ig,
+                });
+            }
         }
 
         // 3. Privileged helper connectivity
-        let helper = crate::helper_client::probe_status(&helper_sock);
-        if !helper.supported {
-            checks.push(DoctorCheck {
-                id: "helper",
-                title: "Privileged Helper",
-                status: "ok",
-                detail: "Not required on Windows".into(),
-                fix: String::new(),
-            });
-        } else if helper.available {
-            checks.push(DoctorCheck {
-                id: "helper",
-                title: "Privileged Helper",
-                status: "ok",
-                detail: format!("Connected ({})", helper.helper_version.unwrap_or_else(|| "ok".into())),
-                fix: String::new(),
-            });
-        } else {
-            score -= 10;
-            checks.push(DoctorCheck {
-                id: "helper",
-                title: "Privileged Helper",
-                status: "warn",
-                detail: "Socket not reachable (read-only mode for system configs)".into(),
-                fix: "Enable ferrohelm-helper.socket under systemd or pass --helper-socket.".into(),
-            });
+        {
+            let ig = is_ignored("helper");
+            let helper = crate::helper_client::probe_status(&helper_sock);
+            if !helper.supported {
+                checks.push(DoctorCheck {
+                    id: "helper",
+                    title: "Privileged Helper",
+                    status: "ok",
+                    detail: "Not required on Windows".into(),
+                    fix: String::new(),
+                    description: "Checks connectivity to ferrohelm-helper over its Unix socket for allowlisted privileged actions.",
+                    impact: "Ignoring this keeps FerroHelm unprivileged; system config writes, firewall changes, and service restarts will stay read-only.",
+                    ignored: ig,
+                });
+            } else if helper.available {
+                checks.push(DoctorCheck {
+                    id: "helper",
+                    title: "Privileged Helper",
+                    status: "ok",
+                    detail: format!("Connected ({})", helper.helper_version.unwrap_or_else(|| "ok".into())),
+                    fix: String::new(),
+                    description: "Checks connectivity to ferrohelm-helper over its Unix socket for allowlisted privileged actions.",
+                    impact: "Ignoring this keeps FerroHelm unprivileged; system config writes, firewall changes, and service restarts will stay read-only.",
+                    ignored: ig,
+                });
+            } else {
+                if !ig {
+                    score -= 10;
+                }
+                checks.push(DoctorCheck {
+                    id: "helper",
+                    title: "Privileged Helper",
+                    status: "warn",
+                    detail: "Socket not reachable (read-only mode for system configs)".into(),
+                    fix: "Enable ferrohelm-helper.socket under systemd or pass --helper-socket.".into(),
+                    description: "Checks connectivity to ferrohelm-helper over its Unix socket for allowlisted privileged actions.",
+                    impact: "Ignoring this keeps FerroHelm unprivileged; system config writes, firewall changes, and service restarts will stay read-only.",
+                    ignored: ig,
+                });
+            }
         }
 
         // 4. Linux root disk, failed units & pending reboot
         #[cfg(unix)]
         {
             if let Some(pct) = root_disk_used_pct() {
+                let ig = is_ignored("root_disk");
                 let (st, fix, pen) = if pct >= 90.0 {
                     ("fail", "Free disk space on / immediately.", 25)
                 } else if pct >= 80.0 {
@@ -178,16 +235,22 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
                 } else {
                     ("ok", "", 0)
                 };
-                score -= pen;
+                if !ig {
+                    score -= pen;
+                }
                 checks.push(DoctorCheck {
                     id: "root_disk",
                     title: "Root Filesystem Capacity",
                     status: st,
                     detail: format!("{pct:.1}% used"),
                     fix: fix.into(),
+                    description: "Tracks free capacity on the root (/) filesystem so logs, updates, and databases do not fill disk.",
+                    impact: "Ignoring low disk space can cause service crashes, failed package upgrades, and corrupted databases when / hits 100%.",
+                    ignored: ig,
                 });
             }
 
+            let ig_units = is_ignored("systemd_failed");
             let failed = count_failed_units();
             if failed == 0 {
                 checks.push(DoctorCheck {
@@ -196,28 +259,42 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
                     status: "ok",
                     detail: "0 failed units".into(),
                     fix: String::new(),
+                    description: "Counts systemd services, timers, or sockets currently stuck in a failed state.",
+                    impact: "Ignoring failed units may leave background daemons, backups, or scheduled jobs silently offline.",
+                    ignored: ig_units,
                 });
             } else {
-                score -= (failed as i32 * 5).min(20);
+                if !ig_units {
+                    score -= (failed as i32 * 5).min(20);
+                }
                 checks.push(DoctorCheck {
                     id: "systemd_failed",
                     title: "systemd Unit Health",
                     status: "warn",
                     detail: format!("{failed} failed unit(s)"),
                     fix: "Open Logs or Services to inspect failed units.".into(),
+                    description: "Counts systemd services, timers, or sockets currently stuck in a failed state.",
+                    impact: "Ignoring failed units may leave background daemons, backups, or scheduled jobs silently offline.",
+                    ignored: ig_units,
                 });
             }
 
+            let ig_reb = is_ignored("reboot");
             let reboot_req = std::path::Path::new("/var/run/reboot-required").exists()
                 || std::path::Path::new("/run/reboot-required").exists();
             if reboot_req {
-                score -= 10;
+                if !ig_reb {
+                    score -= 10;
+                }
                 checks.push(DoctorCheck {
                     id: "reboot",
                     title: "Pending Reboot",
                     status: "warn",
                     detail: "Kernel or system update requires a reboot".into(),
                     fix: "Schedule a reboot from Power module or terminal.".into(),
+                    description: "Detects whether a kernel or core library update is waiting for a system reboot.",
+                    impact: "Ignoring a pending reboot leaves older unpatched kernel/library code running in memory until restart.",
+                    ignored: ig_reb,
                 });
             } else {
                 checks.push(DoctorCheck {
@@ -226,6 +303,9 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
                     status: "ok",
                     detail: "No reboot required".into(),
                     fix: String::new(),
+                    description: "Detects whether a kernel or core library update is waiting for a system reboot.",
+                    impact: "Ignoring a pending reboot leaves older unpatched kernel/library code running in memory until restart.",
+                    ignored: ig_reb,
                 });
             }
         }
@@ -233,8 +313,9 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
         // 5. Core RSS footprint
         let (rss_kb, _, _) = read_core_mem_kb();
         if rss_kb > 0 {
+            let ig = is_ignored("core_rss");
             let status = if rss_kb <= 16_384 { "ok" } else { "warn" };
-            if rss_kb > 32_768 {
+            if !ig && rss_kb > 32_768 {
                 score -= 10;
             }
             checks.push(DoctorCheck {
@@ -243,6 +324,9 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
                 status,
                 detail: format!("{:.2} MB RSS", rss_kb as f64 / 1024.0),
                 fix: if status == "ok" { String::new() } else { "Check active streams or switch to static musl build.".into() },
+                description: "Monitors FerroHelm core resident RAM against its ultra-light target budget (<= 16 MB RSS).",
+                impact: "Ignoring excessive core RSS may indicate leaked streams or allocator growth on memory-constrained SBCs.",
+                ignored: ig,
             });
         }
 
@@ -250,6 +334,7 @@ async fn doctor(State(state): State<AppState>) -> Json<Value> {
         json!({
             "score": score.clamp(0, 100),
             "checks": checks,
+            "ignored_count": checks.iter().filter(|c| c.ignored).count(),
         })
     })
     .await
@@ -833,10 +918,66 @@ async fn specs() -> Json<Value> {
     Json(data)
 }
 
+#[derive(Deserialize)]
+struct IgnoreDoctorPayload {
+    id: String,
+    ignore: bool,
+}
+
+async fn set_doctor_ignore(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Json(body): Json<IgnoreDoctorPayload>,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
+    if !KNOWN_DOCTOR_IDS.contains(&body.id.as_str()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "unknown doctor check id" })),
+        )
+            .into_response();
+    }
+    let mut s = state.settings_snapshot();
+    if body.ignore {
+        if !s.ignored_doctor_checks.contains(&body.id) {
+            s.ignored_doctor_checks.push(body.id.clone());
+            s.ignored_doctor_checks.sort();
+        }
+    } else {
+        s.ignored_doctor_checks.retain(|x| x != &body.id);
+    }
+    if let Err(e) = s.save(&state.config.data_dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("failed to persist settings: {e}") })),
+        )
+            .into_response();
+    }
+    state.apply_live_settings(&s);
+    state.record_audit(
+        &actor,
+        if body.ignore { "doctor.ignore" } else { "doctor.restore" },
+        format!("{} doctor check '{}'", if body.ignore { "Ignored" } else { "Restored" }, body.id),
+    );
+    Json(json!({ "ok": true, "ignored_doctor_checks": s.ignored_doctor_checks })).into_response()
+}
+
 pub fn router() -> Router<AppState> {
     #[allow(unused_mut)]
     let mut r = Router::new()
         .route("/system/doctor", get(doctor))
+        .route("/system/doctor/ignore", post(set_doctor_ignore))
         .route("/system/specs", get(specs))
         .route("/system/sockets", get(sockets))
         .route("/system/diagnostics", get(diagnostics));

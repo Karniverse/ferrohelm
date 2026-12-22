@@ -53,10 +53,30 @@ export function fmtUptime(secs) {
   return `${m}m ${Math.floor(secs % 60)}s`;
 }
 
+function clockIs24h() {
+  try {
+    const raw = localStorage.getItem('fh-ui-prefs');
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (typeof p.clock_24h === 'boolean') return p.clock_24h;
+    }
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
+export function fmtTemp(celsius, unit = 'c') {
+  if (!Number.isFinite(Number(celsius))) return '—';
+  const c = Number(celsius);
+  if (unit === 'f') return `${(c * 9 / 5 + 32).toFixed(1)} °F`;
+  return `${c.toFixed(1)} °C`;
+}
+
 export function fmtTime(unixMs) {
   if (!unixMs) return '—';
   return new Date(unixMs).toLocaleTimeString([], {
-    hour12: false,
+    hour12: !clockIs24h(),
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -69,7 +89,7 @@ export function fmtDateTime(unixMs) {
     year: 'numeric',
     month: 'short',
     day: '2-digit',
-    hour12: false,
+    hour12: !clockIs24h(),
     hour: '2-digit',
     minute: '2-digit',
   });

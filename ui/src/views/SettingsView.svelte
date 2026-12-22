@@ -1,8 +1,9 @@
 <script>
   import { onMount } from 'svelte';
   import { apiFetch, fmtUptime } from '../lib/api.js';
+  import { ACCENT_PRESETS, DEFAULT_UI_PREFS, applyUiPrefs } from '../lib/prefs.js';
 
-  let { onApplied = () => {} } = $props();
+  let { onApplied = () => {}, onPreview = () => {} } = $props();
 
   let form = $state({
     bind_host: '127.0.0.1',
@@ -13,8 +14,10 @@
     idle_exit_secs: 0,
     mod_idle_secs: 180,
     secure_cookie: false,
-    theme: 'dark',
     registry_url: '',
+    ...DEFAULT_UI_PREFS,
+    ignored_doctor_checks: [],
+    module_categories: {},
   });
   let runtime = $state({
     bind_host: '127.0.0.1',
@@ -34,14 +37,28 @@
   let msg = $state('');
   let restartFields = $state([]);
 
-  function applyTheme(choice) {
-    if (choice === 'system') {
-      const light = window.matchMedia('(prefers-color-scheme: light)').matches;
-      document.documentElement.dataset.theme = light ? 'light' : 'dark';
-    } else {
-      document.documentElement.dataset.theme = choice;
+  function previewUi() {
+    applyUiPrefs(form);
+    onPreview(form);
+  }
+
+  function resetUiDefaults() {
+    form = { ...form, ...DEFAULT_UI_PREFS };
+    previewUi();
+    msg = 'UI appearance reset to defaults — click Save Settings to persist.';
+  }
+
+  async function restoreAllDoctorChecks() {
+    err = '';
+    try {
+      for (const id of [...(form.ignored_doctor_checks || [])]) {
+        await apiFetch('/api/system/doctor/ignore', { method: 'POST', json: { id, ignore: false } });
+      }
+      form.ignored_doctor_checks = [];
+      msg = 'All ignored Doctor checks restored.';
+    } catch (e) {
+      err = e.message;
     }
-    localStorage.setItem('fh-theme', choice);
   }
 
   async function load() {
@@ -52,7 +69,7 @@
         apiFetch('/api/settings'),
         apiFetch('/api/system/diagnostics').catch(() => null),
       ]);
-      form = { ...data.settings };
+      form = { ...DEFAULT_UI_PREFS, ...data.settings };
       runtime = { ...data.runtime };
       diag = diagRes;
       const pending = [];
@@ -80,11 +97,12 @@
         process_interval_ms: Number(form.process_interval_ms),
         idle_exit_secs: Number(form.idle_exit_secs),
         mod_idle_secs: Number(form.mod_idle_secs),
+        chart_points: Number(form.chart_points),
       };
       const res = await apiFetch('/api/settings', { method: 'POST', json: payload });
-      form = { ...res.settings };
+      form = { ...DEFAULT_UI_PREFS, ...res.settings };
       restartFields = res.restart_fields || [];
-      applyTheme(form.theme);
+      applyUiPrefs(form);
       onApplied(form);
       msg = res.restart_required
         ? `Saved to settings.json. Restart FerroHelm to apply: ${restartFields.join(', ')}.`
@@ -106,6 +124,18 @@
       copyMsg = 'Clipboard unavailable.';
     }
   }
+
+  const landingOptions = [
+    ['overview', 'Home & Doctor'],
+    ['vitals', 'Live Vitals'],
+    ['specs', 'System Specs'],
+    ['fleet', 'Fleet Watch'],
+    ['processes', 'Processes'],
+    ['logs', 'Logs'],
+    ['files', 'Files'],
+    ['terminal', 'Terminal'],
+    ['market', 'Modules'],
+  ];
 
   onMount(load);
 </script>
@@ -129,10 +159,135 @@
       </div>
     {/if}
 
+    <div class="card" style="margin-bottom: 14px;">
+      <div class="card-head">
+        <span class="card-label">Appearance &amp; Typography</span>
+        <div style="display: flex; gap: 6px; align-items: center;">
+          <span class="badge ok">live preview</span>
+          <button class="btn ghost sm" type="button" onclick={resetUiDefaults}>Reset UI</button>
+        </div>
+      </div>
+
+      <div class="grid grid-3" style="margin-bottom: 12px;">
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-theme">Theme</label>
+          <select id="s-theme" class="select" bind:value={form.theme} onchange={previewUi}>
+            <option value="dark">Dark (Obsidian + Iron)</option>
+            <option value="light">Light (Crisp Paper)</option>
+            <option value="system">Match System</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-font">UI Font Size</label>
+          <select id="s-font" class="select" bind:value={form.font_size} onchange={previewUi}>
+            <option value="sm">Compact (12.5px)</option>
+            <option value="md">Default (13.5px)</option>
+            <option value="lg">Comfortable (14.5px)</option>
+            <option value="xl">Large (15.5px)</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-density">Layout Density</label>
+          <select id="s-density" class="select" bind:value={form.density} onchange={previewUi}>
+            <option value="comfortable">Comfortable</option>
+            <option value="compact">Compact (dense tables)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field">
+        <span style="font-size: 12px; color: var(--text-muted); font-weight: 500;">Accent Color</span>
+        <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+          {#each ACCENT_PRESETS as preset (preset.id)}
+            <button
+              type="button"
+              class={`swatch ${form.accent_color === preset.id ? 'active' : ''}`}
+              onclick={() => { form.accent_color = preset.id; previewUi(); }}
+            >
+              <span class="swatch-dot" style={`background: ${preset.dark};`}></span>
+              <span>{preset.label}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="grid grid-3">
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-radius">Corner Style</label>
+          <select id="s-radius" class="select" bind:value={form.corner_radius} onchange={previewUi}>
+            <option value="sharp">Sharp (4px)</option>
+            <option value="default">Default (8px)</option>
+            <option value="rounded">Rounded (12px)</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-temp">Temperature Unit</label>
+          <select id="s-temp" class="select" bind:value={form.temp_unit} onchange={previewUi}>
+            <option value="c">Celsius (°C)</option>
+            <option value="f">Fahrenheit (°F)</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-clock">Clock Format</label>
+          <select id="s-clock" class="select" value={form.clock_24h ? '24' : '12'} onchange={(e) => { form.clock_24h = e.currentTarget.value === '24'; previewUi(); }}>
+            <option value="24">24-hour (14:30)</option>
+            <option value="12">12-hour (2:30 PM)</option>
+          </select>
+        </div>
+      </div>
+
+      <label style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); cursor: pointer; margin-top: 12px;">
+        <input type="checkbox" bind:checked={form.reduce_motion} onchange={previewUi} />
+        <span>Reduce motion &amp; UI transitions (great for low-power clients / accessibility)</span>
+      </label>
+    </div>
+
+    <div class="card" style="margin-bottom: 14px;">
+      <div class="card-head">
+        <span class="card-label">Navigation &amp; External Modules</span>
+        <span class="badge ok">live preview</span>
+      </div>
+      <div class="grid grid-3" style="margin-bottom: 12px;">
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-grouping">Sidebar Module Grouping</label>
+          <select id="s-grouping" class="select" bind:value={form.sidebar_grouping} onchange={previewUi}>
+            <option value="category">Integrated by Category</option>
+            <option value="separate">Separate "External Modules" section</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-landing">Default Landing View</label>
+          <select id="s-landing" class="select" bind:value={form.default_view}>
+            {#each landingOptions as [val, lbl]}
+              <option value={val}>{lbl}</option>
+            {/each}
+          </select>
+        </div>
+        <div class="field" style="margin-bottom: 0;">
+          <label for="s-pts">Default Chart History Window</label>
+          <select id="s-pts" class="select" bind:value={form.chart_points}>
+            <option value={30}>30 points</option>
+            <option value={60}>60 points</option>
+            <option value={120}>120 points</option>
+          </select>
+        </div>
+      </div>
+      <div style="display: flex; flex-wrap: wrap; gap: 18px;">
+        <label style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); cursor: pointer;">
+          <input type="checkbox" bind:checked={form.highlight_external_modules} onchange={previewUi} />
+          <span>Highlight installed external modules in sidebar (<span class="ext-pill" style="margin-left: 0;">ext</span> tag + accent edge)</span>
+        </label>
+        <label style="display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-muted); cursor: pointer;">
+          <input type="checkbox" bind:checked={form.sidebar_compact} onchange={previewUi} />
+          <span>Compact icon-only sidebar rail on desktop</span>
+        </label>
+      </div>
+    </div>
+
     <div class="grid grid-2" style="margin-bottom: 14px;">
       <div class="card">
         <div class="card-head">
-          <span class="card-label">Server & Network</span>
+          <span class="card-label">Server &amp; Network</span>
           <span class="badge mono">{runtime.bind_host}:{runtime.port}</span>
         </div>
 
@@ -170,7 +325,7 @@
 
       <div class="card">
         <div class="card-head">
-          <span class="card-label">Update Timings & Idle Behavior</span>
+          <span class="card-label">Update Timings, Idle &amp; Registry</span>
           <span class="badge ok">live apply</span>
         </div>
 
@@ -186,7 +341,7 @@
 
         <div class="grid grid-2">
           <div class="field">
-            <label for="s-mod-idle">External Module Idle Exit (s, 0=never)</label>
+            <label for="s-mod-idle">Module Idle Exit (s, 0=never)</label>
             <input id="s-mod-idle" class="input mono" type="number" min="0" max="86400" bind:value={form.mod_idle_secs} required />
           </div>
           <div class="field">
@@ -194,22 +349,7 @@
             <input id="s-core-idle" class="input mono" type="number" min="0" max="86400" bind:value={form.idle_exit_secs} required />
           </div>
         </div>
-      </div>
-    </div>
 
-    <div class="card" style="margin-bottom: 14px;">
-      <div class="card-head">
-        <span class="card-label">Appearance & Module Registry</span>
-      </div>
-      <div class="grid grid-2">
-        <div class="field" style="margin-bottom: 0;">
-          <label for="s-theme">Theme</label>
-          <select id="s-theme" class="select" bind:value={form.theme}>
-            <option value="dark">Dark (Obsidian + Iron)</option>
-            <option value="light">Light</option>
-            <option value="system">Match System</option>
-          </select>
-        </div>
         <div class="field" style="margin-bottom: 0;">
           <label for="s-reg">Module Registry URL (optional HTTPS index.json)</label>
           <input id="s-reg" class="input mono" bind:value={form.registry_url} placeholder="https://..." />
@@ -217,11 +357,16 @@
       </div>
     </div>
 
-    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px;">
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
       <button class="btn primary" type="submit" disabled={saving}>
         {saving ? 'Saving…' : 'Save Settings'}
       </button>
       <button class="btn" type="button" onclick={load} disabled={saving}>Reload</button>
+      {#if form.ignored_doctor_checks?.length}
+        <button class="btn sm" style="margin-left: auto;" type="button" onclick={restoreAllDoctorChecks}>
+          Restore {form.ignored_doctor_checks.length} ignored Doctor check(s)
+        </button>
+      {/if}
     </div>
   </form>
 

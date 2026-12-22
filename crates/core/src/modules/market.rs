@@ -134,6 +134,8 @@ async fn market_index(State(state): State<AppState>) -> Json<serde_json::Value> 
         "installed": state.modules.list_installed(),
         "trusted_keys": state.modules.all_trusted_keys(),
         "catalog": catalog,
+        "module_categories": state.settings_snapshot().module_categories,
+        "sidebar_categories": crate::modules::settings::VALID_CATEGORIES,
         "registry_note": "Upload a signed .tar.gz bundle (built with fh-sign pack) below. Every bundle is SHA-256 + Ed25519 verified against trusted public keys before extraction. Modules spawn on demand and auto-exit when idle (0 MB RSS)."
     }))
 }
@@ -146,6 +148,7 @@ async fn list_installed(State(state): State<AppState>) -> Json<serde_json::Value
 struct InstallQuery {
     sha256: String,
     sig: String,
+    category: Option<String>,
 }
 
 async fn install_bundle(
@@ -163,6 +166,11 @@ async fn install_bundle(
     #[cfg(not(feature = "mod-auth"))]
     let actor = "local".to_string();
 
+    let requested_cat = q.category.as_deref().map(str::trim).unwrap_or("").to_string();
+    if !requested_cat.is_empty() && !crate::modules::settings::is_valid_category(&requested_cat) {
+        return json_err(StatusCode::BAD_REQUEST, "invalid category override");
+    }
+
     let mgr = state.modules.clone();
     let res = tokio::task::spawn_blocking(move || mgr.install_bundle(&body, &q.sha256, &q.sig))
         .await
@@ -171,6 +179,13 @@ async fn install_bundle(
 
     match res {
         Ok(manifest) => {
+            if !requested_cat.is_empty() {
+                let mut s = state.settings_snapshot();
+                s.module_categories.insert(manifest.id.clone(), requested_cat);
+                if s.save(&state.config.data_dir).is_ok() {
+                    state.apply_live_settings(&s);
+                }
+            }
             state.record_audit(
                 &actor,
                 "market.install",
@@ -389,6 +404,53 @@ struct RemoteInstallPayload {
     url: String,
     sha256: String,
     signature: String,
+    category: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SetCategoryPayload {
+    id: String,
+    category: String,
+}
+
+async fn set_module_category(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+    Json(body): Json<SetCategoryPayload>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
+    let id = body.id.trim();
+    if !crate::modules::runner::is_valid_id(id) {
+        return json_err(StatusCode::BAD_REQUEST, "invalid module id");
+    }
+    let cat = body.category.trim();
+    if !cat.is_empty() && !crate::modules::settings::is_valid_category(cat) {
+        return json_err(StatusCode::BAD_REQUEST, "invalid sidebar category");
+    }
+    let mut s = state.settings_snapshot();
+    if cat.is_empty() {
+        s.module_categories.remove(id);
+    } else {
+        s.module_categories.insert(id.to_string(), cat.to_string());
+    }
+    if let Err(e) = s.save(&state.config.data_dir) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("failed to save settings: {e}"));
+    }
+    state.apply_live_settings(&s);
+    state.record_audit(
+        &actor,
+        "market.category",
+        format!("Set category for '{id}' -> '{}'", if cat.is_empty() { "default" } else { cat }),
+    );
+    Json(serde_json::json!({ "ok": true, "module_categories": s.module_categories })).into_response()
 }
 
 async fn install_remote(
@@ -405,6 +467,11 @@ async fn install_remote(
     #[cfg(not(feature = "mod-auth"))]
     let actor = "local".to_string();
 
+    let requested_cat = body.category.as_deref().map(str::trim).unwrap_or("").to_string();
+    if !requested_cat.is_empty() && !crate::modules::settings::is_valid_category(&requested_cat) {
+        return json_err(StatusCode::BAD_REQUEST, "invalid category override");
+    }
+
     let mgr = state.modules.clone();
     let res = tokio::task::spawn_blocking(move || {
         let bytes = fetch_https_bytes(&body.url, MAX_BUNDLE_BYTES)?;
@@ -416,6 +483,13 @@ async fn install_remote(
 
     match res {
         Ok(manifest) => {
+            if !requested_cat.is_empty() {
+                let mut s = state.settings_snapshot();
+                s.module_categories.insert(manifest.id.clone(), requested_cat);
+                if s.save(&state.config.data_dir).is_ok() {
+                    state.apply_live_settings(&s);
+                }
+            }
             state.record_audit(
                 &actor,
                 "market.install_remote",
@@ -432,6 +506,7 @@ pub fn router() -> Router<AppState> {
         .route("/market", get(market_index))
         .route("/market/registry", get(fetch_registry))
         .route("/market/install-remote", post(install_remote))
+        .route("/market/category", post(set_module_category))
         .route("/modules/installed", get(list_installed))
         .route(
             "/market/install",

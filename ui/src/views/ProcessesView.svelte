@@ -20,6 +20,34 @@
   let sortKey = $state('memory_bytes');
   let sortDir = $state(-1);
   let expanded = $state(new Set());
+  let nameColWidth = $state(Number(localStorage.getItem('fh-proc-name-w')) || 200);
+  let resizing = false;
+
+  function startResize(ev) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const startX = ev.clientX;
+    const startW = nameColWidth;
+    resizing = true;
+    const onMove = (e) => {
+      if (!resizing) return;
+      nameColWidth = Math.max(130, Math.min(500, Math.round(startW + (e.clientX - startX))));
+    };
+    const onUp = () => {
+      resizing = false;
+      localStorage.setItem('fh-proc-name-w', String(nameColWidth));
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  function resetNameWidth(ev) {
+    ev.stopPropagation();
+    nameColWidth = 200;
+    localStorage.setItem('fh-proc-name-w', '200');
+  }
 
   let err = $state('');
   let msg = $state('');
@@ -228,22 +256,43 @@
 {/if}
 
 <div class="table-wrap" style="max-height: calc(100vh - 188px); overflow-y: auto;">
-  <table>
+  <table style={`table-layout: fixed; width: 100%; min-width: ${nameColWidth + 576}px;`}>
+    <colgroup>
+      <col style={`width: ${nameColWidth}px;`} />
+      <col style="width: 68px;" />
+      <col style="width: 78px;" />
+      <col style="width: 96px;" />
+      <col />
+      <col style="width: 52px;" />
+      <col style="width: 74px;" />
+      <col style="width: 88px;" />
+    </colgroup>
     <thead>
       <tr>
-        <th class="sortable" aria-sort={ariaSort('name')} onclick={() => setSort('name')}>Name{sortGlyph('name')}</th>
-        <th class="sortable" style="width: 82px;" aria-sort={ariaSort('pid')} onclick={() => setSort('pid')}>PID{sortGlyph('pid')}</th>
-        <th class="sortable" style="width: 112px; text-align: right;" aria-sort={ariaSort('cpu_percent')} onclick={() => setSort('cpu_percent')}>
-          <div style="font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.15;" class="mono">{totalCpuPct.toFixed(1)}%</div>
+        <th
+          class="sortable"
+          style="position: sticky; top: 0;"
+          aria-sort={ariaSort('name')}
+          onclick={() => setSort('name')}
+          title="Click to sort · Drag right edge to resize (double-click to reset)"
+        >
+          Name{sortGlyph('name')}
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <span class="col-resizer" onpointerdown={startResize} ondblclick={resetNameWidth}></span>
+        </th>
+        <th class="sortable" aria-sort={ariaSort('pid')} onclick={() => setSort('pid')}>PID{sortGlyph('pid')}</th>
+        <th class="sortable" style="text-align: right;" aria-sort={ariaSort('cpu_percent')} onclick={() => setSort('cpu_percent')}>
+          <div style="font-size: 13px; font-weight: 700; color: var(--text); line-height: 1.15;" class="mono">{totalCpuPct.toFixed(1)}%</div>
           <div style="font-size: 10px;">CPU{sortGlyph('cpu_percent')}</div>
         </th>
-        <th class="sortable" style="width: 132px; text-align: right;" aria-sort={ariaSort('memory_bytes')} onclick={() => setSort('memory_bytes')} title={totalMemBytes ? `${fmtBytes(usedMemBytes)} / ${fmtBytes(totalMemBytes)}` : ''}>
-          <div style="font-size: 14px; font-weight: 700; color: var(--text); line-height: 1.15;" class="mono">{memPct.toFixed(0)}%</div>
+        <th class="sortable" style="text-align: right;" aria-sort={ariaSort('memory_bytes')} onclick={() => setSort('memory_bytes')} title={totalMemBytes ? `${fmtBytes(usedMemBytes)} / ${fmtBytes(totalMemBytes)}` : ''}>
+          <div style="font-size: 13px; font-weight: 700; color: var(--text); line-height: 1.15;" class="mono">{memPct.toFixed(0)}%</div>
           <div style="font-size: 10px;">Memory{sortGlyph('memory_bytes')}</div>
         </th>
-        <th class="sortable" style="width: 78px; text-align: right;" aria-sort={ariaSort('thread_count')} onclick={() => setSort('thread_count')}>Thr{sortGlyph('thread_count')}</th>
-        <th style="width: 84px;">Status</th>
-        <th style="width: 92px;">Action</th>
+        <th style="overflow: hidden; white-space: nowrap;">Mem Share</th>
+        <th class="sortable" style="text-align: right;" aria-sort={ariaSort('thread_count')} onclick={() => setSort('thread_count')}>Thr{sortGlyph('thread_count')}</th>
+        <th>Status</th>
+        <th>Action</th>
       </tr>
     </thead>
     <tbody>
@@ -253,7 +302,7 @@
         {@const allProtected = r.children.every((c) => isProtected(c.pid))}
         {@const killableCount = r.children.filter((c) => !isProtected(c.pid)).length}
         <tr>
-          <td class="mono" style="white-space: nowrap;">
+          <td class="mono" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title={r.name}>
             {#if multi}
               <button
                 class="btn ghost sm"
@@ -276,6 +325,14 @@
           <td class="mono" style={`text-align: right; background: ${heatBg(r.memory_percent, 25)};`} title={`${fmtBytes(r.memory_bytes)} (${r.memory_percent.toFixed(1)}%)`}>
             {memAsPct ? `${r.memory_percent.toFixed(1)}%` : fmtBytes(r.memory_bytes)}
           </td>
+          <td>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <div class="bar" style="flex: 1; margin-top: 0; height: 6px;">
+                <span class={r.memory_percent >= 20 ? 'err' : r.memory_percent >= 10 ? 'warn' : 'ok'} style={`width: ${Math.min(100, r.memory_percent * 2).toFixed(1)}%;`}></span>
+              </div>
+              <span class="mono" style="font-size: 10.5px; color: var(--text-dim); width: 34px; text-align: right;">{r.memory_percent.toFixed(1)}%</span>
+            </div>
+          </td>
           <td class="mono" style="text-align: right; color: var(--text-muted);">{r.thread_count}</td>
           <td><span class="badge">{r.status}</span></td>
           <td>
@@ -290,13 +347,21 @@
         {#if isOpen}
           {#each r.children as child (child.pid)}
             <tr style="background: var(--surface-elev);">
-              <td class="mono" style="padding-left: 38px; color: var(--text-muted); font-size: 12px;">{child.name}</td>
+              <td class="mono" style="padding-left: 38px; color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title={child.name}>{child.name}</td>
               <td class="mono" style="color: var(--text-dim); font-size: 12px;">{child.pid}</td>
               <td class="mono" style={`text-align: right; font-size: 12px; background: ${heatBg(child.cpu_percent, 25)};`}>
                 {child.cpu_percent.toFixed(1)}%
               </td>
               <td class="mono" style={`text-align: right; font-size: 12px; background: ${heatBg(child.memory_percent, 25)};`}>
                 {memAsPct ? `${child.memory_percent.toFixed(1)}%` : fmtBytes(child.memory_bytes)}
+              </td>
+              <td>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <div class="bar" style="flex: 1; margin-top: 0; height: 4px;">
+                    <span class={child.memory_percent >= 20 ? 'err' : child.memory_percent >= 10 ? 'warn' : 'ok'} style={`width: ${Math.min(100, child.memory_percent * 2).toFixed(1)}%;`}></span>
+                  </div>
+                  <span class="mono" style="font-size: 10px; color: var(--text-dim); width: 34px; text-align: right;">{child.memory_percent.toFixed(1)}%</span>
+                </div>
               </td>
               <td class="mono" style="text-align: right; color: var(--text-dim); font-size: 12px;">{child.thread_count}</td>
               <td><span class="badge" style="font-size: 10px;">{child.status}</span></td>

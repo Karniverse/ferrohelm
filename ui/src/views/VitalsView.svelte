@@ -1,14 +1,19 @@
 <script>
   import { onDestroy, onMount } from 'svelte';
-  import { apiFetch, fmtBytes, fmtRate, fmtUptime } from '../lib/api.js';
+  import { apiFetch, fmtBytes, fmtRate, fmtTemp, fmtUptime } from '../lib/api.js';
   import SmoothChart from '../lib/SmoothChart.svelte';
 
-  let { onStatus = () => {}, intervalMs = 1500 } = $props();
+  let { onStatus = () => {}, intervalMs = 1500, tempUnit = 'c', defaultChartPoints = 60 } = $props();
 
   let snap = $state(null);
   let err = $state('');
   let transport = $state('connecting');
   let maxPts = $state(60);
+
+  $effect(() => {
+    const n = Number(defaultChartPoints);
+    if (n === 30 || n === 60 || n === 120) maxPts = n;
+  });
 
   let tsHist = $state([]);
   let cpuHist = $state([]);
@@ -338,7 +343,7 @@
             <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px;">
               <div style="font-size: 11px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title={label}>{label}</div>
               <div class="mono" style={`font-size: 16px; font-weight: 600; color: ${t >= 80 ? 'var(--err)' : t >= 65 ? 'var(--warn)' : 'var(--ok)'};`}>
-                {t.toFixed(1)} °C
+                {fmtTemp(t, tempUnit)}
               </div>
               <div class="bar" style="margin-top: 5px; height: 4px;">
                 <span class={t >= 80 ? 'err' : t >= 65 ? 'warn' : 'ok'} style={`width:${pct.toFixed(0)}%`}></span>

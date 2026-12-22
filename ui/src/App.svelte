@@ -1,6 +1,14 @@
 <script>
   import { onMount } from 'svelte';
   import { apiFetch, setCsrfToken } from './lib/api.js';
+  import {
+    DEFAULT_UI_PREFS,
+    SIDEBAR_CATEGORIES,
+    applyUiPrefs,
+    loadCachedUiPrefs,
+    moduleCategory,
+    moduleIcon,
+  } from './lib/prefs.js';
   import OverviewView from './views/OverviewView.svelte';
   import SpecsView from './views/SpecsView.svelte';
   import FleetView from './views/FleetView.svelte';
@@ -15,40 +23,23 @@
   import ExternalModuleView from './views/ExternalModuleView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
 
-  const navGroups = [
-    {
-      label: 'Overview',
-      items: [
-        { id: 'overview', label: 'Home & Doctor', icon: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z' },
-        { id: 'specs', label: 'System Specs', icon: 'M4 5h16v14H4zM8 9h8M8 13h5M8 17h3' },
-        { id: 'fleet', label: 'Fleet Watch', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-7.5 10h15M12 2a14 14 0 0 1 0 20M12 2a14 14 0 0 0 0 20' },
-      ],
-    },
-    {
-      label: 'Observe',
-      items: [
-        { id: 'vitals', label: 'Vitals', icon: 'M3 12h4l2-7 4 14 2-7h6' },
-        { id: 'processes', label: 'Processes', icon: 'M4 6h16M4 12h10M4 18h13' },
-        { id: 'logs', label: 'Logs', icon: 'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 5h6m-6 4h6m-6 4h4' },
-      ],
-    },
-    {
-      label: 'System',
-      items: [
-        { id: 'files', label: 'Files', icon: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' },
-        { id: 'terminal', label: 'Terminal', icon: 'm4 8 5 4-5 4m7 0h9', adminOnly: true },
-        { id: 'market', label: 'Modules', icon: 'M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z' },
-      ],
-    },
-    {
-      label: 'Admin',
-      items: [
-        { id: 'auth', label: 'Security', icon: 'M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7z' },
-        { id: 'settings', label: 'Settings', icon: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7.3 7.3 0 0 0-1.7-1L14.8 3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.6h4l.4-2.6c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z' },
-      ],
-    },
+  const builtinNav = [
+    { id: 'overview', category: 'Overview', label: 'Home & Doctor', icon: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z' },
+    { id: 'specs', category: 'Overview', label: 'System Specs', icon: 'M4 5h16v14H4zM8 9h8M8 13h5M8 17h3' },
+    { id: 'fleet', category: 'Overview', label: 'Fleet Watch', icon: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm-7.5 10h15M12 2a14 14 0 0 1 0 20M12 2a14 14 0 0 0 0 20' },
+    { id: 'vitals', category: 'Observe', label: 'Vitals', icon: 'M3 12h4l2-7 4 14 2-7h6' },
+    { id: 'processes', category: 'Observe', label: 'Processes', icon: 'M4 6h16M4 12h10M4 18h13' },
+    { id: 'logs', category: 'Observe', label: 'Logs', icon: 'M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm3 5h6m-6 4h6m-6 4h4' },
+    { id: 'files', category: 'System', label: 'Files', icon: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' },
+    { id: 'terminal', category: 'System', label: 'Terminal', icon: 'm4 8 5 4-5 4m7 0h9', adminOnly: true },
+    { id: 'market', category: 'System', label: 'Modules', icon: 'M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z' },
+    { id: 'auth', category: 'Admin', label: 'Security', icon: 'M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7z' },
+    { id: 'settings', category: 'Admin', label: 'Settings', icon: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7.3 7.3 0 0 0-1.7-1L14.8 3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.6h4l.4-2.6c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z' },
   ];
-  const flatNav = navGroups.flatMap((g) => g.items);
+
+  // Apply cached UI preferences synchronously on first paint to avoid theme/font flash.
+  const cachedPrefs = loadCachedUiPrefs();
+  applyUiPrefs(cachedPrefs);
 
   let loading = $state(true);
   let initialized = $state(true);
@@ -61,14 +52,18 @@
     modules: [],
     vitals_interval_ms: 1500,
     process_interval_ms: 3000,
-    theme: 'dark',
+    ...DEFAULT_UI_PREFS,
+    ...cachedPrefs,
+    module_categories: {},
   });
   let externalModules = $state([]);
   let activeTab = $state(readHashTab());
   let mobileMenu = $state(false);
   let paletteOpen = $state(false);
+  let acctMenuOpen = $state(false);
   let sseStatus = $state('idle');
-  let theme = $state(document.documentElement.dataset.theme || 'dark');
+  let toast = $state('');
+  let themeChoice = $state(cachedPrefs.theme || 'dark');
 
   // Auth form
   let username = $state('admin');
@@ -78,16 +73,68 @@
   let authErr = $state('');
   let authBusy = $state(false);
 
+  function showToast(text) {
+    toast = text;
+    setTimeout(() => {
+      if (toast === text) toast = '';
+    }, 2800);
+  }
+
   function readHashTab() {
     const h = window.location.hash.replace(/^#\/?/, '').trim();
-    return h || 'overview';
+    return h || '';
   }
 
   function isNavVisible(item) {
-    if (item.id === 'overview' || item.id === 'specs' || item.id === 'fleet' || item.id === 'settings') return true;
+    if (['overview', 'specs', 'fleet', 'settings'].includes(item.id)) return true;
     if (item.adminOnly && session?.role && session.role !== 'admin') return false;
     return sysMeta.modules.length === 0 || sysMeta.modules.includes(item.id);
   }
+
+  const sidebarSections = $derived.by(() => {
+    const integrated = sysMeta.sidebar_grouping !== 'separate';
+    const overrides = sysMeta.module_categories || {};
+    const sections = [];
+    for (const cat of SIDEBAR_CATEGORIES) {
+      const items = [];
+      for (const b of builtinNav) {
+        if (b.category === cat && isNavVisible(b)) {
+          items.push({ ...b, tabId: b.id, isExternal: false });
+        }
+      }
+      if (integrated) {
+        for (const m of externalModules) {
+          if (moduleCategory(m.id, overrides) === cat) {
+            items.push({
+              id: m.id,
+              tabId: `ext:${m.id}`,
+              label: m.name,
+              icon: moduleIcon(m.id),
+              isExternal: true,
+              running: m.running,
+              pid: m.pid,
+            });
+          }
+        }
+      }
+      if (items.length) sections.push({ label: cat, items });
+    }
+    if (!integrated && externalModules.length) {
+      sections.push({
+        label: `External Modules (${externalModules.length})`,
+        items: externalModules.map((m) => ({
+          id: m.id,
+          tabId: `ext:${m.id}`,
+          label: m.name,
+          icon: moduleIcon(m.id),
+          isExternal: true,
+          running: m.running,
+          pid: m.pid,
+        })),
+      });
+    }
+    return sections;
+  });
 
   const activeExternal = $derived(
     activeTab.startsWith('ext:')
@@ -101,20 +148,27 @@
   const currentTitle = $derived(
     activeExternal
       ? activeExternal.name
-      : flatNav.find((n) => n.id === activeTab)?.label || 'FerroHelm',
+      : builtinNav.find((n) => n.id === activeTab)?.label || 'FerroHelm',
   );
 
   const paletteItems = $derived([
-    ...flatNav.filter(isNavVisible).map((n) => ({ id: `nav:${n.id}`, tab: n.id, label: n.label, group: 'View' })),
-    ...externalModules.map((m) => ({ id: `ext:${m.id}`, tab: `ext:${m.id}`, label: m.name, group: m.running ? `PID ${m.pid}` : '0 MB idle' })),
-    { id: 'act:theme', action: 'theme', label: `Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Theme`, group: 'Action' },
+    ...builtinNav.filter(isNavVisible).map((n) => ({ id: `nav:${n.id}`, tab: n.id, label: n.label, group: n.category })),
+    ...externalModules.map((m) => ({
+      id: `ext:${m.id}`,
+      tab: `ext:${m.id}`,
+      label: m.name,
+      group: m.running ? `PID ${m.pid}` : moduleCategory(m.id, sysMeta.module_categories),
+    })),
+    { id: 'act:theme', action: 'theme', label: `Switch theme (current: ${themeChoice})`, group: 'Action' },
+    { id: 'act:rail', action: 'rail', label: `${sysMeta.sidebar_compact ? 'Expand' : 'Collapse'} sidebar rail`, group: 'Action' },
     { id: 'act:bundle', action: 'bundle', label: 'Download Redacted Support Bundle (.tar.gz)', group: 'Action' },
     { id: 'act:logout', action: 'logout', label: 'Sign Out', group: 'Action' },
   ]);
 
   function onPaletteSelect(item) {
     if (item.tab) selectTab(item.tab);
-    else if (item.action === 'theme') toggleTheme();
+    else if (item.action === 'theme') setTheme(themeChoice === 'dark' ? 'light' : 'dark');
+    else if (item.action === 'rail') toggleCompactRail();
     else if (item.action === 'bundle') window.location.href = '/api/system/support-bundle';
     else if (item.action === 'logout') logout();
   }
@@ -181,15 +235,11 @@
 
   async function loadMeta() {
     const meta = await apiFetch('/api/system/info');
-    sysMeta = meta;
-    if (!localStorage.getItem('fh-theme') && meta.theme) {
-      if (meta.theme === 'system') {
-        const light = window.matchMedia('(prefers-color-scheme: light)').matches;
-        theme = light ? 'light' : 'dark';
-      } else {
-        theme = meta.theme;
-      }
-      document.documentElement.dataset.theme = theme;
+    sysMeta = { ...DEFAULT_UI_PREFS, ...meta, module_categories: meta.module_categories || {} };
+    themeChoice = sysMeta.theme || 'dark';
+    applyUiPrefs(sysMeta);
+    if (!activeTab) {
+      activeTab = sysMeta.default_view || 'overview';
     }
     if (
       activeTab !== 'overview' &&
@@ -205,14 +255,25 @@
     await loadExternalModules();
   }
 
+  function applyLiveUiObject(updated) {
+    sysMeta = { ...sysMeta, ...updated };
+    if (updated.theme) themeChoice = updated.theme;
+    applyUiPrefs(sysMeta);
+  }
+
   function onSettingsApplied(updated) {
-    sysMeta = {
-      ...sysMeta,
-      vitals_interval_ms: updated.vitals_interval_ms,
-      process_interval_ms: updated.process_interval_ms,
-      theme: updated.theme,
-    };
-    theme = document.documentElement.dataset.theme || theme;
+    applyLiveUiObject(updated);
+    if (updated.module_categories) {
+      sysMeta = { ...sysMeta, module_categories: { ...updated.module_categories } };
+    }
+  }
+
+  function onCategoriesChanged(cats) {
+    if (cats) {
+      sysMeta = { ...sysMeta, module_categories: { ...cats } };
+    } else {
+      loadMeta();
+    }
   }
 
   async function handleAuthSubmit(e) {
@@ -266,6 +327,7 @@
   }
 
   async function logout() {
+    acctMenuOpen = false;
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
     } catch {
@@ -276,17 +338,24 @@
     mfaCode = '';
     setCsrfToken('');
     sseStatus = 'idle';
+    showToast('Signed out safely.');
   }
 
-  function toggleTheme() {
-    theme = theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = theme;
-    localStorage.setItem('fh-theme', theme);
+  function setTheme(choice) {
+    themeChoice = choice;
+    sysMeta = { ...sysMeta, theme: choice };
+    applyUiPrefs(sysMeta);
+  }
+
+  function toggleCompactRail() {
+    sysMeta = { ...sysMeta, sidebar_compact: !sysMeta.sidebar_compact };
+    applyUiPrefs(sysMeta);
   }
 
   function selectTab(id) {
     activeTab = id;
     mobileMenu = false;
+    acctMenuOpen = false;
     const targetHash = `#/${id}`;
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
@@ -297,11 +366,12 @@
     bootstrap();
     const onUnauth = () => {
       session = null;
+      acctMenuOpen = false;
       setCsrfToken('');
       sseStatus = 'idle';
     };
     const onHash = () => {
-      const next = readHashTab();
+      const next = readHashTab() || sysMeta.default_view || 'overview';
       if (next !== activeTab) activeTab = next;
     };
     const onKey = (e) => {
@@ -311,6 +381,12 @@
       } else if (e.key === 'Escape') {
         paletteOpen = false;
         mobileMenu = false;
+        acctMenuOpen = false;
+      }
+    };
+    const onDocClick = (e) => {
+      if (acctMenuOpen && !e.target?.closest?.('.acct-wrap')) {
+        acctMenuOpen = false;
       }
     };
     const mq = window.matchMedia('(max-width: 760px)');
@@ -321,11 +397,13 @@
     window.addEventListener('fh:unauthorized', onUnauth);
     window.addEventListener('hashchange', onHash);
     window.addEventListener('keydown', onKey);
+    document.addEventListener('click', onDocClick);
     return () => {
       mq.removeEventListener('change', onMq);
       window.removeEventListener('fh:unauthorized', onUnauth);
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('keydown', onKey);
+      document.removeEventListener('click', onDocClick);
     };
   });
 </script>
@@ -339,36 +417,28 @@
     <form class="auth-card" onsubmit={handleAuthSubmit}>
       <div class="brand-row" style="margin-bottom: 6px;">
         <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
-          <path d="M16 2 28 8v10c0 6-5.2 10.6-12 12C9.2 28.6 4 24 4 18V8z" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="2.4" />
+          <path d="M16 2 28 8v10c0 6-5.2 10.6-12 12C9.2 28.6 4 24 4 18V8z" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="2.6" />
           <path d="M11 13h10v2.6h-3.7V23h-2.6v-7.4H11z" fill="var(--text)" />
         </svg>
         <span>FerroHelm</span>
         <span class="brand-badge">v0.1</span>
       </div>
-      <p style="margin: 0 0 20px; color: var(--text-muted); font-size: 12.5px;">
-        {#if mfaChallenge}
-          Enter the 6-digit code from your authenticator app or a single-use recovery code.
-        {:else if initialized}
-          Sign in to manage this node.
-        {:else}
-          First-run setup: create the local administrator account (stored as Argon2id hash).
-        {/if}
+      <p style="margin: 0 0 20px; font-size: 12.5px; color: var(--text-muted);">
+        {initialized ? 'Sign in to manage this node.' : 'First-run setup — create the administrator account.'}
       </p>
-
       {#if authErr}
         <div class="alert err">{authErr}</div>
       {/if}
-
       {#if mfaChallenge}
         <div class="field">
-          <label for="fh-mfa">2FA / Recovery Code</label>
-          <input id="fh-mfa" class="input mono" bind:value={mfaCode} autocomplete="one-time-code" required />
+          <label for="fh-mfa">Authenticator Code or Recovery Code</label>
+          <input id="fh-mfa" class="input mono" bind:value={mfaCode} autocomplete="one-time-code" placeholder="123456 or xxxx-xxxx" required />
         </div>
         <button class="btn primary" type="submit" disabled={authBusy} style="width: 100%; justify-content: center; padding: 8px 12px; margin-top: 6px;">
-          {authBusy ? 'Verifying…' : 'Verify Code'}
+          {authBusy ? 'Verifying…' : 'Verify & Sign in'}
         </button>
-        <button class="btn ghost sm" type="button" style="width: 100%; justify-content: center; margin-top: 6px;" onclick={() => { mfaChallenge = ''; mfaCode = ''; }}>
-          Back to password login
+        <button class="btn ghost sm" type="button" style="width: 100%; justify-content: center; margin-top: 8px;" onclick={() => { mfaChallenge = ''; mfaCode = ''; }}>
+          Back to password
         </button>
       {:else}
         <div class="field">
@@ -394,7 +464,7 @@
     </form>
   </div>
 {:else}
-  <div class="shell">
+  <div class="shell" class:compact-rail={sysMeta.sidebar_compact}>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="drawer-backdrop" class:open={mobileMenu} onclick={() => (mobileMenu = false)} onkeydown={(e) => { if (e.key === 'Escape') mobileMenu = false; }}></div>
 
@@ -405,57 +475,54 @@
             <path d="M16 2 28 8v10c0 6-5.2 10.6-12 12C9.2 28.6 4 24 4 18V8z" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="2.6" />
             <path d="M11 13h10v2.6h-3.7V23h-2.6v-7.4H11z" fill="var(--text)" />
           </svg>
-          <span>FerroHelm</span>
+          <span class="brand-label">FerroHelm</span>
         </div>
-        <span class="badge mono">{sysMeta.os || 'host'}</span>
+        <span class="badge mono sidebar-os-badge">{sysMeta.os || 'host'}</span>
       </div>
 
       <div class="host-meta">
         <span class="dot" class:ok={sseStatus === 'live'} class:warn={sseStatus === 'connecting'} class:err={sseStatus === 'error'}></span>
-        <span class="mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{sysMeta.hostname}</span>
+        <span class="mono host-name" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{sysMeta.hostname}</span>
       </div>
 
       <nav class="nav" aria-label="Modules">
-        {#each navGroups as group (group.label)}
-          {#if group.items.some(isNavVisible)}
-            <div class="nav-group">{group.label}</div>
-            {#each group.items.filter(isNavVisible) as item (item.id)}
-              <button
-                class="nav-item"
-                class:active={activeTab === item.id}
-                aria-current={activeTab === item.id ? 'page' : undefined}
-                onclick={() => selectTab(item.id)}
-              >
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d={item.icon} />
-                </svg>
-                <span>{item.label}</span>
-              </button>
-            {/each}
-          {/if}
-        {/each}
-
-        {#if externalModules.length}
-          <div class="nav-group">External Modules ({externalModules.length})</div>
-          {#each externalModules as mod (mod.id)}
+        {#each sidebarSections as section (section.label)}
+          <div class="nav-group">{section.label}</div>
+          {#each section.items as item (item.tabId)}
             <button
               class="nav-item"
-              class:active={activeTab === `ext:${mod.id}`}
-              aria-current={activeTab === `ext:${mod.id}` ? 'page' : undefined}
-              onclick={() => selectTab(`ext:${mod.id}`)}
+              class:active={activeTab === item.tabId}
+              class:ext-hl={item.isExternal && sysMeta.highlight_external_modules}
+              aria-current={activeTab === item.tabId ? 'page' : undefined}
+              title={item.isExternal ? `${item.label} (External module · ${item.running ? `PID ${item.pid}` : '0 MB idle'})` : item.label}
+              onclick={() => selectTab(item.tabId)}
             >
-              <span class="dot" class:ok={mod.running} title={mod.running ? `Running (PID ${mod.pid})` : 'Idle (0 MB)'}></span>
-              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{mod.name}</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0;" aria-hidden="true">
+                <path d={item.icon} />
+              </svg>
+              <span class="nav-label" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{item.label}</span>
+              {#if item.isExternal && item.running}
+                <span class="ext-run-dot" title={`Running (PID ${item.pid})`}></span>
+              {:else if item.isExternal && sysMeta.highlight_external_modules}
+                <span class="ext-pill">ext</span>
+              {/if}
             </button>
           {/each}
-        {/if}
+        {/each}
       </nav>
 
       <div class="sidebar-foot">
-        <button class="btn ghost sm" onclick={toggleTheme} title="Toggle theme" aria-label="Toggle theme">
-          {theme === 'dark' ? 'Light' : 'Dark'}
+        <span class="mono sidebar-ver" style="font-size: 11px; color: var(--text-dim);">v{sysMeta.version}</span>
+        <button
+          class="btn ghost sm"
+          onclick={toggleCompactRail}
+          title={sysMeta.sidebar_compact ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={sysMeta.sidebar_compact ? 'Expand sidebar' : 'Collapse sidebar'}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d={sysMeta.sidebar_compact ? 'M9 18l6-6-6-6' : 'M15 18l-6-6 6-6'} />
+          </svg>
         </button>
-        <button class="btn ghost sm" onclick={logout}>Sign out</button>
       </div>
     </aside>
 
@@ -479,12 +546,75 @@
             </span>
           {/if}
         </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <button class="btn ghost sm" onclick={() => (paletteOpen = true)} aria-label="Open command palette">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <button class="btn ghost sm" onclick={() => (paletteOpen = true)} aria-label="Open command palette" title="Search (Ctrl+K)">
             <span class="kbd">Ctrl+K</span>
           </button>
-          <span class="badge mono">{session.role || 'admin'}</span>
-          <span class="mono" style="font-size: 11.5px; color: var(--text-muted);">{sysMeta.arch} · {session.username}</span>
+
+          <div class="theme-seg" role="group" aria-label="Color theme">
+            <button class={`theme-btn ${themeChoice === 'dark' ? 'active' : ''}`} onclick={() => setTheme('dark')} title="Dark theme" aria-label="Dark theme">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            </button>
+            <button class={`theme-btn ${themeChoice === 'light' ? 'active' : ''}`} onclick={() => setTheme('light')} title="Light theme" aria-label="Light theme">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+              </svg>
+            </button>
+            <button class={`theme-btn ${themeChoice === 'system' ? 'active' : ''}`} onclick={() => setTheme('system')} title="Match system theme" aria-label="Match system theme">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="3" width="20" height="14" rx="2" />
+                <path d="M8 21h8M12 17v4" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="acct-wrap">
+            <button
+              class="acct-btn"
+              onclick={() => (acctMenuOpen = !acctMenuOpen)}
+              aria-haspopup="menu"
+              aria-expanded={acctMenuOpen}
+            >
+              <span class="acct-avatar">{(session.username || 'A')[0]}</span>
+              <span class="mono" style="font-size: 12px;">{session.username}</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            {#if acctMenuOpen}
+              <div class="acct-menu" role="menu">
+                <div class="acct-head">
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                    <strong class="mono" style="font-size: 13px;">{session.username}</strong>
+                    <span class="badge accent mono">{session.role || 'admin'}</span>
+                  </div>
+                  <div class="mono" style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">
+                    {sysMeta.hostname} · {sysMeta.arch}
+                  </div>
+                </div>
+                <button class="acct-item" role="menuitem" onclick={() => selectTab('auth')}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7z" /></svg>
+                  <span>Security &amp; 2FA</span>
+                </button>
+                <button class="acct-item" role="menuitem" onclick={() => selectTab('settings')}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
+                  <span>Settings</span>
+                </button>
+                <a class="acct-item" role="menuitem" href="/api/system/support-bundle" download="ferrohelm-support-bundle.tar.gz" onclick={() => (acctMenuOpen = false)}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+                  <span>Support Bundle</span>
+                </a>
+                <div class="acct-divider"></div>
+                <button class="acct-item danger" role="menuitem" onclick={logout}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>
+                  <span>Sign out</span>
+                </button>
+              </div>
+            {/if}
+          </div>
         </div>
       </header>
 
@@ -496,7 +626,12 @@
         {:else if activeTab === 'fleet'}
           <FleetView {session} />
         {:else if activeTab === 'vitals'}
-          <VitalsView onStatus={(s) => (sseStatus = s)} intervalMs={sysMeta.vitals_interval_ms} />
+          <VitalsView
+            onStatus={(s) => (sseStatus = s)}
+            intervalMs={sysMeta.vitals_interval_ms}
+            tempUnit={sysMeta.temp_unit}
+            defaultChartPoints={sysMeta.chart_points}
+          />
         {:else if activeTab === 'processes'}
           <ProcessesView intervalMs={sysMeta.process_interval_ms} />
         {:else if activeTab === 'files'}
@@ -506,11 +641,15 @@
         {:else if activeTab === 'logs'}
           <LogsView />
         {:else if activeTab === 'market'}
-          <MarketView onRefreshModules={loadExternalModules} onOpenModule={(id) => selectTab(`ext:${id}`)} />
+          <MarketView
+            onRefreshModules={loadExternalModules}
+            onOpenModule={(id) => selectTab(`ext:${id}`)}
+            onCategoriesChanged={onCategoriesChanged}
+          />
         {:else if activeTab === 'auth'}
           <AuthView {session} onLogout={logout} onTotpChanged={(v) => (session = { ...session, totp_enabled: v })} />
         {:else if activeTab === 'settings'}
-          <SettingsView onApplied={onSettingsApplied} />
+          <SettingsView onApplied={onSettingsApplied} onPreview={applyLiveUiObject} />
         {:else if activeExtId}
           <ExternalModuleView
             modId={activeExtId}
@@ -528,5 +667,11 @@
       onSelect={onPaletteSelect}
       onClose={() => (paletteOpen = false)}
     />
+  </div>
+{/if}
+
+{#if toast}
+  <div class="toast-wrap" aria-live="polite">
+    <div class="toast ok">{toast}</div>
   </div>
 {/if}

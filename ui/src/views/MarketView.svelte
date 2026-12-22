@@ -1,13 +1,16 @@
 <script>
   import { onMount } from 'svelte';
   import { apiFetch } from '../lib/api.js';
+  import { SIDEBAR_CATEGORIES, moduleCategory, moduleIcon } from '../lib/prefs.js';
 
-  let { onRefreshModules = () => {}, onOpenModule = () => {} } = $props();
+  let { onRefreshModules = () => {}, onOpenModule = () => {}, onCategoriesChanged = () => {} } = $props();
 
   let builtin = $state([]);
   let installed = $state([]);
   let trustedKeys = $state([]);
   let catalog = $state([]);
+  let moduleCategories = $state({});
+  let installCategory = $state('');
   let registryNote = $state('');
   let err = $state('');
   let msg = $state('');
@@ -47,10 +50,11 @@
     try {
       const res = await apiFetch('/api/market/install-remote', {
         method: 'POST',
-        json: { url: item.url, sha256: item.sha256, signature: item.signature },
+        json: { url: item.url, sha256: item.sha256, signature: item.signature, category: installCategory || undefined },
       });
       msg = `Verified & installed "${res.manifest.id}" v${res.manifest.version} from registry.`;
       await load();
+      onCategoriesChanged();
     } catch (ex) {
       err = ex.message;
     } finally {
@@ -66,10 +70,27 @@
       installed = data.installed || [];
       trustedKeys = data.trusted_keys || [];
       catalog = data.catalog || [];
+      moduleCategories = data.module_categories || {};
       registryNote = data.registry_note || '';
       onRefreshModules();
     } catch (e) {
       err = e.message;
+    }
+  }
+
+  async function changeModuleCategory(id, category) {
+    err = '';
+    msg = '';
+    try {
+      const res = await apiFetch('/api/market/category', {
+        method: 'POST',
+        json: { id, category },
+      });
+      moduleCategories = res.module_categories || {};
+      onCategoriesChanged(moduleCategories);
+      msg = `Moved "${id}" to ${category || 'default category'} in sidebar.`;
+    } catch (ex) {
+      err = ex.message;
     }
   }
 
@@ -117,6 +138,7 @@
         sha256: shaInput.trim(),
         sig: sigInput.trim(),
       });
+      if (installCategory) qs.set('category', installCategory);
       const res = await apiFetch(`/api/market/install?${qs}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -126,7 +148,9 @@
       shaInput = '';
       sigInput = '';
       bundleFile = null;
+      installCategory = '';
       await load();
+      onCategoriesChanged();
     } catch (ex) {
       err = ex.message;
     } finally {
@@ -258,7 +282,12 @@
       {#each filteredInstalled as mod (mod.id)}
         <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
-            <strong style="font-size: 13px;">{mod.name}</strong>
+            <strong style="font-size: 13px; display: inline-flex; align-items: center; gap: 6px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d={moduleIcon(mod.id)} />
+              </svg>
+              {mod.name}
+            </strong>
             <span class={`badge mono ${mod.running ? 'ok' : ''}`}>
               {mod.running ? `PID ${mod.pid}` : '0 MB idle'}
             </span>
@@ -267,6 +296,21 @@
             {mod.id} · v{mod.version} · idle {mod.idle_timeout_secs}s
           </div>
           <p style="font-size: 12px; color: var(--text-muted); margin: 6px 0 8px;">{mod.description}</p>
+          <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px;">
+            <label for={`cat-${mod.id}`} style="font-size: 11px; color: var(--text-dim);">Category</label>
+            <select
+              id={`cat-${mod.id}`}
+              class="select"
+              style="padding: 3px 6px; font-size: 11.5px; max-width: 155px;"
+              value={moduleCategories[mod.id] || ''}
+              onchange={(e) => changeModuleCategory(mod.id, e.currentTarget.value)}
+            >
+              <option value="">Auto ({moduleCategory(mod.id, {})})</option>
+              {#each SIDEBAR_CATEGORIES as cat}
+                <option value={cat}>{cat}</option>
+              {/each}
+            </select>
+          </div>
           <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px;">
             {#each [...new Set(mod.capabilities.map((c) => c.kind))] as kind}
               <span
@@ -326,6 +370,15 @@
           <input type="file" accept=".sig,.txt" style="display: none;" onchange={readSigFile} />
         </label>
       </div>
+    </div>
+    <div class="field">
+      <label for="fh-install-cat">Sidebar Category (optional)</label>
+      <select id="fh-install-cat" class="select" bind:value={installCategory}>
+        <option value="">Auto (recommended default category)</option>
+        {#each SIDEBAR_CATEGORIES as cat}
+          <option value={cat}>{cat}</option>
+        {/each}
+      </select>
     </div>
     <button class="btn primary sm" type="submit" disabled={busy}>
       {busy ? 'Verifying & Installing…' : 'Verify & Install'}
