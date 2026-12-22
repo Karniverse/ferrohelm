@@ -17,10 +17,10 @@ RestartSec=2s
 PrivateTmp=true
 ProtectHome=true
 LockPersonality=true
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 UMask=0077
 NoNewPrivileges=false
-MemoryMax=64M
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target

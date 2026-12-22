@@ -8,8 +8,8 @@ use ferrohelm_sdk::helper::DEFAULT_HELPER_SOCKET;
 #[cfg(unix)]
 use ferrohelm_sdk::helper::{
     ConfigValidator, HelperOp, MAX_CONFIG_BYTES, MailQueueVerb, PowerVerb, VmVerb,
-    validate_config_path, validate_governor, validate_queue_id, validate_sysctl,
-    validate_unit_name, validate_vm_name,
+    validate_config_path, validate_governor, validate_package_name, validate_queue_id,
+    validate_sysctl, validate_unit_name, validate_vm_name,
 };
 #[cfg(unix)]
 use ferrohelm_sdk::rpc::{RpcError, RpcRequest, RpcResponse, decode_frame, encode_frame};
@@ -460,7 +460,133 @@ fn dispatch(op: HelperOp) -> Result<serde_json::Value, String> {
                 Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
             }
         }
+        HelperOp::PackageUpdate => run_pkg_update(),
+        HelperOp::PackageUpgrade { packages } => run_pkg_upgrade(&packages),
     }
+}
+
+#[cfg(unix)]
+fn tail_bytes(bytes: &[u8], limit: usize) -> String {
+    let slice = if bytes.len() > limit {
+        &bytes[bytes.len() - limit..]
+    } else {
+        bytes
+    };
+    String::from_utf8_lossy(slice).trim().to_string()
+}
+
+#[cfg(unix)]
+fn run_pkg_cmd(bin: &str, args: &[&str], env_pairs: &[(&str, &str)]) -> Result<(bool, i32, String), String> {
+    let timeout_bin = find_bin("timeout");
+    let use_timeout = Path::new(&timeout_bin).is_file();
+    let mut cmd = if use_timeout {
+        let mut c = Command::new(timeout_bin);
+        c.arg("180").arg(bin);
+        c
+    } else {
+        Command::new(bin)
+    };
+    cmd.args(args);
+    for (k, v) in env_pairs {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().map_err(|e| format!("failed to run {bin}: {e}"))?;
+    let mut combined = Vec::new();
+    combined.extend_from_slice(&out.stdout);
+    if !out.stderr.is_empty() {
+        if !combined.is_empty() {
+            combined.push(b'\n');
+        }
+        combined.extend_from_slice(&out.stderr);
+    }
+    let code = out.status.code().unwrap_or(-1);
+    Ok((out.status.success(), code, tail_bytes(&combined, 8192)))
+}
+
+#[cfg(unix)]
+fn run_pkg_update() -> Result<serde_json::Value, String> {
+    let (manager, bin, args): (&str, String, &[&str]) = if Path::new("/usr/bin/apt-get").is_file() {
+        ("apt", "/usr/bin/apt-get".into(), &["update"])
+    } else if Path::new("/usr/bin/pacman").is_file() {
+        ("pacman", "/usr/bin/pacman".into(), &["-Sy", "--noconfirm"])
+    } else if Path::new("/sbin/apk").is_file() {
+        ("apk", "/sbin/apk".into(), &["update"])
+    } else if Path::new("/usr/bin/dnf").is_file() {
+        ("dnf", "/usr/bin/dnf".into(), &["makecache", "-y"])
+    } else {
+        return Err("no supported package manager (apt/pacman/apk/dnf) found".into());
+    };
+    let (ok, code, output) = run_pkg_cmd(&bin, args, &[("DEBIAN_FRONTEND", "noninteractive")])?;
+    if !ok {
+        return Err(format!("{manager} update failed (exit {code}): {output}"));
+    }
+    Ok(json!({ "ok": true, "manager": manager, "exit_code": code, "output": output }))
+}
+
+#[cfg(unix)]
+fn run_pkg_upgrade(packages: &[String]) -> Result<serde_json::Value, String> {
+    if packages.len() > 50 {
+        return Err("at most 50 explicit packages per request".into());
+    }
+    for p in packages {
+        validate_package_name(p)?;
+    }
+
+    let (manager, ok, code, output) = if Path::new("/usr/bin/apt-get").is_file() {
+        let mut owned: Vec<String> = if packages.is_empty() {
+            vec!["upgrade".into(), "-y".into()]
+        } else {
+            let mut v = vec!["install".into(), "--only-upgrade".into(), "-y".into(), "--".into()];
+            v.extend(packages.iter().cloned());
+            v
+        };
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (ok, code, out) = run_pkg_cmd(
+            "/usr/bin/apt-get",
+            &refs,
+            &[("DEBIAN_FRONTEND", "noninteractive")],
+        )?;
+        owned.clear();
+        ("apt", ok, code, out)
+    } else if Path::new("/usr/bin/pacman").is_file() {
+        let mut owned: Vec<String> = if packages.is_empty() {
+            vec!["-Syu".into(), "--noconfirm".into()]
+        } else {
+            let mut v = vec!["-S".into(), "--needed".into(), "--noconfirm".into(), "--".into()];
+            v.extend(packages.iter().cloned());
+            v
+        };
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (ok, code, out) = run_pkg_cmd("/usr/bin/pacman", &refs, &[])?;
+        owned.clear();
+        ("pacman", ok, code, out)
+    } else if Path::new("/sbin/apk").is_file() {
+        let mut owned: Vec<String> = vec!["upgrade".into()];
+        if !packages.is_empty() {
+            owned.extend(packages.iter().cloned());
+        }
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (ok, code, out) = run_pkg_cmd("/sbin/apk", &refs, &[])?;
+        owned.clear();
+        ("apk", ok, code, out)
+    } else if Path::new("/usr/bin/dnf").is_file() {
+        let mut owned: Vec<String> = vec!["upgrade".into(), "-y".into()];
+        if !packages.is_empty() {
+            owned.push("--".into());
+            owned.extend(packages.iter().cloned());
+        }
+        let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+        let (ok, code, out) = run_pkg_cmd("/usr/bin/dnf", &refs, &[])?;
+        owned.clear();
+        ("dnf", ok, code, out)
+    } else {
+        return Err("no supported package manager (apt/pacman/apk/dnf) found".into());
+    };
+
+    if !ok {
+        return Err(format!("{manager} upgrade failed (exit {code}): {output}"));
+    }
+    Ok(json!({ "ok": true, "manager": manager, "exit_code": code, "output": output, "upgraded": packages }))
 }
 
 #[cfg(unix)]

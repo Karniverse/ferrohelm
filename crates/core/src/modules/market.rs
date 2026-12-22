@@ -310,11 +310,25 @@ async fn delete_key(
 
 async fn proxy_module(
     State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
     Path((id, subpath)): Path<(String, String)>,
     method: Method,
     uri: Uri,
     body: Bytes,
 ) -> Response {
+    let is_mutating = !matches!(method, Method::GET | Method::HEAD);
+    #[cfg(feature = "mod-auth")]
+    if is_mutating {
+        let min_role = if id == "packages" { Role::Admin } else { Role::Operator };
+        if let Err(r) = require_min_role(&session, min_role) {
+            return r;
+        }
+    }
+    #[cfg(feature = "mod-auth")]
+    let actor = session.username.clone();
+    #[cfg(not(feature = "mod-auth"))]
+    let actor = "local".to_string();
+
     let query = uri.query().unwrap_or("").to_string();
     let body_json: serde_json::Value = if body.is_empty() {
         serde_json::Value::Null
@@ -324,6 +338,8 @@ async fn proxy_module(
     let clean_path = format!("/{}", subpath.trim_start_matches('/'));
     let mgr = state.modules.clone();
     let method_str = method.to_string();
+    let id_log = id.clone();
+    let path_log = clean_path.clone();
     let res = tokio::task::spawn_blocking(move || {
         mgr.invoke_http(&id, method_str, clean_path, query, body_json)
     })
@@ -338,6 +354,9 @@ async fn proxy_module(
                 .and_then(|v| v.as_u64())
                 .and_then(|c| StatusCode::from_u16(c as u16).ok())
                 .unwrap_or(StatusCode::OK);
+            if is_mutating && id_log == "packages" && code.is_success() {
+                state.record_audit(&actor, format!("packages.{}", path_log.trim_start_matches('/')), "Executed via ferrohelm-helper");
+            }
             let payload = val.get("body").cloned().unwrap_or(val);
             (code, Json(payload)).into_response()
         }

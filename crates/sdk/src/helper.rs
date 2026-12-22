@@ -123,6 +123,29 @@ pub enum HelperOp {
     PowerAction {
         action: PowerVerb,
     },
+    PackageUpdate,
+    PackageUpgrade {
+        #[serde(default)]
+        packages: Vec<String>,
+    },
+}
+
+/// Validates a package name (rejects leading `-`, slashes, spaces, and shell chars).
+pub fn validate_package_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() || name.len() > 128 {
+        return Err("package name must be 1-128 characters");
+    }
+    let bytes = name.as_bytes();
+    if !bytes[0].is_ascii_alphanumeric() {
+        return Err("package name must start with an ASCII letter or digit");
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b':' | b'~' | b'_' | b'-'))
+    {
+        return Err("package name contains disallowed characters");
+    }
+    Ok(())
 }
 
 /// Directory prefixes allowed for [`HelperOp::ConfigWrite`] / [`HelperOp::ConfigRead`].
@@ -309,5 +332,18 @@ mod tests {
         assert!(validate_config_path("/etc/ferron/").is_err());
         assert!(validate_config_path("relative/nginx.conf").is_err());
         assert!(validate_config_path("/etc/auto.dir/evil").is_err());
+    }
+
+    #[test]
+    fn package_name_validation() {
+        assert!(validate_package_name("curl").is_ok());
+        assert!(validate_package_name("libssl3t64:amd64").is_ok());
+        assert!(validate_package_name("g++-14").is_ok());
+        assert!(validate_package_name("python3.13_minimal").is_ok());
+        assert!(validate_package_name("").is_err());
+        assert!(validate_package_name("--force-yes").is_err());
+        assert!(validate_package_name("curl;id").is_err());
+        assert!(validate_package_name("../pkg").is_err());
+        assert!(validate_package_name("a b").is_err());
     }
 }

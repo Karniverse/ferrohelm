@@ -331,8 +331,9 @@ write_default_settings() {
   fi
   esc_bind="$(json_escape "$BIND_HOST")"
   esc_root="$(json_escape "$FILE_ROOT")"
-  umask 077
-  cat > "$settings_path" <<EOF
+  (
+    umask 077
+    cat > "$settings_path" <<EOF
 {
   "bind_host": "$esc_bind",
   "port": $PORT,
@@ -346,6 +347,7 @@ write_default_settings() {
   "registry_url": ""
 }
 EOF
+  )
   chmod 0600 "$settings_path"
 }
 
@@ -495,7 +497,7 @@ ListenStream=$HELPER_SOCKET
 SocketUser=ferrohelm
 SocketGroup=ferrohelm
 SocketMode=0600
-DirectoryMode=0750
+DirectoryMode=0755
 RemoveOnStop=true
 
 [Install]
@@ -518,18 +520,22 @@ RuntimeDirectoryPreserve=yes
 Restart=on-failure
 RestartSec=2s
 
-# Tightened sandbox — helper only needs /etc allowlisted paths and systemctl/nft.
+# Tightened sandbox — helper only runs allowlisted ops (apt/systemctl/nft/validators).
 PrivateTmp=true
 ProtectHome=true
 LockPersonality=true
-RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 UMask=0077
 NoNewPrivileges=false
-MemoryMax=64M
+MemoryMax=256M
 
 [Install]
 WantedBy=multi-user.target
 EOF
+  fi
+  chmod 0644 "$unit_dir"/ferrohelm.socket "$unit_dir"/ferrohelm.service
+  if [ "$INSTALL_HELPER" -eq 1 ]; then
+    chmod 0644 "$unit_dir"/ferrohelm-helper.socket "$unit_dir"/ferrohelm-helper.service
   fi
 }
 
@@ -798,9 +804,11 @@ main() {
     write_systemd_units
     systemctl daemon-reload
     if [ "$START_SERVICES" -eq 1 ]; then
-      systemctl enable --now ferrohelm.socket
+      systemctl enable ferrohelm.socket
+      systemctl restart ferrohelm.socket
       if [ "$INSTALL_HELPER" -eq 1 ]; then
-        systemctl enable --now ferrohelm-helper.socket
+        systemctl enable ferrohelm-helper.socket
+        systemctl restart ferrohelm-helper.socket
       fi
       # Do not fail hard if curl is absent; trigger socket activation & verify health when available.
       if command -v curl >/dev/null 2>&1; then
