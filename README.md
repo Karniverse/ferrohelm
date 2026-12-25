@@ -1,5 +1,19 @@
 # FerroHelm
 
+[![CI](https://img.shields.io/github/actions/workflow/status/Karniverse/ferrohelm/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/Karniverse/ferrohelm/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Karniverse/ferrohelm?include_prereleases&sort=date&style=flat-square&color=e07a3f&label=release)](https://github.com/Karniverse/ferrohelm/releases)
+[![Downloads](https://img.shields.io/github/downloads/Karniverse/ferrohelm/total?style=flat-square&color=2563eb&label=downloads)](https://github.com/Karniverse/ferrohelm/releases)
+[![GitHub Stars](https://img.shields.io/github/stars/Karniverse/ferrohelm?style=flat-square&color=d97706)](https://github.com/Karniverse/ferrohelm/stargazers)
+[![Last Commit](https://img.shields.io/github/last-commit/Karniverse/ferrohelm?style=flat-square&label=last%20commit)](https://github.com/Karniverse/ferrohelm/commits/main)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-2563eb?style=flat-square)](LICENSE.md)
+
+[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
+[![Svelte 5](https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=white)](ui/)
+[![Platforms](https://img.shields.io/badge/platform-Linux%20%28x86__64%20%7C%20aarch64%29%20%7C%20Windows-555555?style=flat-square&logo=linux&logoColor=white)](#goals--footprint-targets)
+[![Binary (musl)](https://img.shields.io/badge/binary%20%28musl%29-1.6%E2%80%931.8%20MB-2ea043?style=flat-square)](#goals--footprint-targets)
+[![Idle RAM](https://img.shields.io/badge/idle%20RAM-0%E2%80%935.3%20MB-2ea043?style=flat-square)](#goals--footprint-targets)
+[![Modules](https://img.shields.io/badge/modules-7%20core%20%2B%2021%20external-e07a3f?style=flat-square)](docs/MODULES.md)
+
 An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashboard written in **Rust** with a thin **Svelte 5** UI shell.
 
 > Built for low-RAM homelabs, single-board computers (`aarch64`), VPS nodes, and Windows servers—without Docker, Node runtimes, or heavy background daemons.
