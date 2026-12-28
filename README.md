@@ -1,18 +1,28 @@
-# FerroHelm
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/ferrohelm-banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/brand/ferrohelm-banner-light.png" />
+    <img alt="FerroHelm — Ultra-lightweight modular server dashboard in Rust & Svelte 5" src="docs/brand/ferrohelm-banner-dark.png" width="100%" />
+  </picture>
+</p>
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Karniverse/ferrohelm/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/Karniverse/ferrohelm/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Karniverse/ferrohelm?include_prereleases&sort=date&style=flat-square&color=e07a3f&label=release)](https://github.com/Karniverse/ferrohelm/releases)
-[![Downloads](https://img.shields.io/github/downloads/Karniverse/ferrohelm/total?style=flat-square&color=2563eb&label=downloads)](https://github.com/Karniverse/ferrohelm/releases)
-[![GitHub Stars](https://img.shields.io/github/stars/Karniverse/ferrohelm?style=flat-square&color=d97706)](https://github.com/Karniverse/ferrohelm/stargazers)
-[![Last Commit](https://img.shields.io/github/last-commit/Karniverse/ferrohelm?style=flat-square&label=last%20commit)](https://github.com/Karniverse/ferrohelm/commits/main)
-[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-2563eb?style=flat-square)](LICENSE.md)
+<p align="center">
+  <a href="https://github.com/Karniverse/ferrohelm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Karniverse/ferrohelm/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI" /></a>
+  <a href="https://github.com/Karniverse/ferrohelm/releases"><img src="https://img.shields.io/github/v/release/Karniverse/ferrohelm?include_prereleases&sort=date&style=flat-square&color=e07a3f&label=release" alt="Release" /></a>
+  <a href="https://github.com/Karniverse/ferrohelm/releases"><img src="https://img.shields.io/github/downloads/Karniverse/ferrohelm/total?style=flat-square&color=2563eb&label=downloads" alt="Downloads" /></a>
+  <a href="https://github.com/Karniverse/ferrohelm/stargazers"><img src="https://img.shields.io/github/stars/Karniverse/ferrohelm?style=flat-square&color=d97706" alt="GitHub Stars" /></a>
+  <a href="https://github.com/Karniverse/ferrohelm/commits/main"><img src="https://img.shields.io/github/last-commit/Karniverse/ferrohelm?style=flat-square&label=last%20commit" alt="Last Commit" /></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-2563eb?style=flat-square" alt="License" /></a>
+</p>
 
-[![Rust 1.85+](https://img.shields.io/badge/Rust-1.85%2B-b7410e?style=flat-square&logo=rust&logoColor=white)](Cargo.toml)
-[![Svelte 5](https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=white)](ui/)
-[![Platforms](https://img.shields.io/badge/platform-Linux%20%28x86__64%20%7C%20aarch64%29%20%7C%20Windows-555555?style=flat-square&logo=linux&logoColor=white)](#goals--footprint-targets)
-[![Binary (musl)](https://img.shields.io/badge/binary%20%28musl%29-1.6%E2%80%931.8%20MB-2ea043?style=flat-square)](#goals--footprint-targets)
-[![Idle RAM](https://img.shields.io/badge/idle%20RAM-0%E2%80%935.3%20MB-2ea043?style=flat-square)](#goals--footprint-targets)
-[![Modules](https://img.shields.io/badge/modules-7%20core%20%2B%2021%20external-e07a3f?style=flat-square)](docs/MODULES.md)
+<p align="center">
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-1.85%2B-b7410e?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.85+" /></a>
+  <a href="ui/"><img src="https://img.shields.io/badge/Svelte-5-ff3e00?style=flat-square&logo=svelte&logoColor=white" alt="Svelte 5" /></a>
+  <a href="#goals--footprint-targets"><img src="https://img.shields.io/badge/platform-Linux%20%28x86__64%20%7C%20aarch64%29%20%7C%20Windows-555555?style=flat-square&logo=linux&logoColor=white" alt="Platforms" /></a>
+  <a href="#goals--footprint-targets"><img src="https://img.shields.io/badge/binary%20%28musl%29-1.6%E2%80%931.8%20MB-2ea043?style=flat-square" alt="Binary (musl)" /></a>
+  <a href="#goals--footprint-targets"><img src="https://img.shields.io/badge/idle%20RAM-0%E2%80%935.3%20MB-2ea043?style=flat-square" alt="Idle RAM" /></a>
+  <a href="docs/MODULES.md"><img src="https://img.shields.io/badge/modules-7%20core%20%2B%2021%20external-e07a3f?style=flat-square" alt="Modules" /></a>
+</p>
 
 An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashboard written in **Rust** with a thin **Svelte 5** UI shell.
 
@@ -195,6 +205,12 @@ powershell -File scripts/pack-modules.ps1   # Windows (adds -SkipBuild to reuse 
   - **Modernized Home & Modules:** Hardware Identity Strip + 6 Quick Jump cards + well-known colored port badges in `OverviewView.svelte`; drag-and-drop multi-file `.tar.gz` + `.meta.json` + `.sig` + `.pub` auto-fill installer + search & category filtering (covering both Installed & Catalog) in `MarketView.svelte`.
   - **Pre-gzipped Embedded UI (`ui/scripts/compress.mjs` + `static_ui.rs`):** Level-9 `.gz` assets saved **`339.0 KiB`**, cutting Debian 13 core binary **`2.5M` → `2.3M`** with `Content-Encoding: gzip`, `Vary: Accept-Encoding`, `-gz` ETag separation, and pure-Rust `gunzip_bytes` fallback for non-gzip clients.
   - **Installable `.tar.gz` Module Packagers:** `scripts/pack-modules.sh` and `scripts/pack-modules.ps1` generate all 21 signed bundles (`.tar.gz` + `.sig` + `.meta.json` + `ferrohelm-dev.pub` + `index.json`) under gitignored `dist-modules/{linux-x86_64,windows-x86_64}/`. Verified **`51/51`** unit tests, **`169/169`** Debian 13 checks, and live browser QA (desktop + `390×844` mobile, **`0` console errors**).
+
+---
+
+## Brand & Assets
+
+Official icons, dark/light banners, GitHub social preview (`docs/brand/ferrohelm-social-preview.png`), web icons, and usage rules live in [docs/brand/BRAND.md](docs/brand/BRAND.md).
 
 ---
 

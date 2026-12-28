@@ -22,6 +22,7 @@
   import SettingsView from './views/SettingsView.svelte';
   import ExternalModuleView from './views/ExternalModuleView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
+  import BrandMark from './components/BrandMark.svelte';
 
   const builtinNav = [
     { id: 'overview', category: 'Overview', label: 'Home & Doctor', icon: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z' },
@@ -416,10 +417,7 @@
   <div class="auth-wrap">
     <form class="auth-card" onsubmit={handleAuthSubmit}>
       <div class="brand-row" style="margin-bottom: 6px;">
-        <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
-          <path d="M16 2 28 8v10c0 6-5.2 10.6-12 12C9.2 28.6 4 24 4 18V8z" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="2.6" />
-          <path d="M11 13h10v2.6h-3.7V23h-2.6v-7.4H11z" fill="var(--text)" />
-        </svg>
+        <BrandMark size={28} />
         <span>FerroHelm</span>
         <span class="brand-badge">v0.1</span>
       </div>
@@ -471,10 +469,7 @@
     <aside class="sidebar" class:open={mobileMenu} aria-label="Sidebar">
       <div class="sidebar-head">
         <div class="brand-row" style="font-size: 14.5px;">
-          <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
-            <path d="M16 2 28 8v10c0 6-5.2 10.6-12 12C9.2 28.6 4 24 4 18V8z" fill="var(--surface-elev)" stroke="var(--accent)" stroke-width="2.6" />
-            <path d="M11 13h10v2.6h-3.7V23h-2.6v-7.4H11z" fill="var(--text)" />
-          </svg>
+          <BrandMark size={22} />
           <span class="brand-label">FerroHelm</span>
         </div>
         <span class="badge mono sidebar-os-badge">{sysMeta.os || 'host'}</span>
