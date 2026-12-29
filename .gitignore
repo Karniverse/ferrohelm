@@ -23,6 +23,7 @@ yarn-debug.log*
 /dist/
 /dist-modules/
 /modules-dist/
+/site/dist/
 *.tar.zst
 *.sig
 
