@@ -28,6 +28,7 @@ pub mod runner;
 pub mod processes;
 pub mod settings;
 pub mod system_ops;
+pub mod updates;
 #[cfg(feature = "mod-terminal")]
 pub mod terminal;
 #[cfg(feature = "mod-vitals")]
@@ -58,6 +59,9 @@ struct SystemInfo {
     highlight_external_modules: bool,
     module_categories: std::collections::BTreeMap<String, String>,
     socket_activated: bool,
+    update_available: bool,
+    update_latest_tag: String,
+    update_notify_banner: bool,
 }
 
 fn read_hostname() -> String {
@@ -87,6 +91,7 @@ fn read_hostname() -> String {
 
 async fn system_info(State(state): State<AppState>) -> Json<SystemInfo> {
     let s = state.settings_snapshot();
+    let upd = updates::load_state(&state.config.data_dir);
     Json(SystemInfo {
         hostname: read_hostname(),
         os: std::env::consts::OS,
@@ -111,6 +116,9 @@ async fn system_info(State(state): State<AppState>) -> Json<SystemInfo> {
         highlight_external_modules: s.highlight_external_modules,
         module_categories: s.module_categories,
         socket_activated: state.config.socket_activated,
+        update_available: upd.update_available,
+        update_latest_tag: upd.latest_tag,
+        update_notify_banner: s.update_notify_banner,
     })
 }
 
@@ -157,7 +165,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/helper/status", get(helper_status))
         .merge(system_ops::router())
         .merge(fleet::router())
-        .merge(settings::router());
+        .merge(settings::router())
+        .merge(updates::router());
 
     #[cfg(feature = "mod-vitals")]
     {

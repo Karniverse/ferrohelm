@@ -222,9 +222,14 @@ jobs:
           IS_ROLLING: ${{ needs.meta.outputs.is_rolling }}
         run: |
           cd artifacts
+          # download-artifact with merge-multiple preserves release/standalone/; flatten so URLs & glob match root.
+          if [[ -d standalone ]]; then
+            mv standalone/*.tar.gz .
+            rmdir standalone || true
+          fi
           sha256sum *.tar.gz *.zip > SHA256SUMS.txt
           python3 - <<'PY'
-          import hashlib, json, os, tarfile
+          import hashlib, json, os, sys, tarfile
           from pathlib import Path
 
           tag = os.environ["TAG"]
@@ -257,6 +262,8 @@ jobs:
                       "capabilities": mf.get("capabilities", []),
                       "idle_timeout_secs": mf.get("idle_timeout_secs"),
                   })
+              if not entries:
+                  sys.exit(f"ERROR: no standalone module bundles found for {target}")
               idx_path = Path(f"index-{os_name}-{arch_name}.json")
               idx_path.write_text(json.dumps({"schema_version": 1, "modules": entries}, indent=2), encoding="utf-8")
               print(f"Wrote {idx_path} ({len(entries)} modules)")

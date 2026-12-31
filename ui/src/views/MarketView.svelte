@@ -27,23 +27,37 @@
   let registryModules = $state([]);
   let registrySourceUrl = $state('');
   let defaultRegistryUrl = $state('');
+  let registryErr = $state('');
+  let registryFetched = $state(false);
   let allowUnsignedOfficial = $state(true);
   let regBusy = $state(false);
   let busy = $state(false);
   let pendingConfirm = $state(null); // { kind: 'key'|'mod', id, label }
 
-  async function fetchRegistry(source = '') {
+  async function fetchRegistry(source = '', silent = false) {
     regBusy = true;
-    err = '';
-    msg = '';
+    registryErr = '';
+    if (!silent) {
+      err = '';
+      msg = '';
+    }
     try {
       const qs = source ? `?source=${encodeURIComponent(source)}` : '';
       const data = await apiFetch(`/api/market/registry${qs}`);
       registryModules = data.modules || [];
       registrySourceUrl = data.source_url || '';
-      msg = `Loaded ${registryModules.length} compatible module(s) from ${source === 'github' ? 'GitHub Releases' : 'registry'}.`;
+      registryFetched = true;
+      if (!silent) {
+        msg = registryModules.length
+          ? `Loaded ${registryModules.length} compatible module(s) from ${source === 'github' ? 'GitHub Releases' : 'registry'}.`
+          : `GitHub Releases index returned 0 module bundles yet (${registrySourceUrl}). Push updated release.yml or download manually.`;
+      }
     } catch (ex) {
-      err = ex.message;
+      if (silent) {
+        registryErr = ex.message;
+      } else {
+        err = ex.message;
+      }
     } finally {
       regBusy = false;
     }
@@ -242,7 +256,11 @@
     ev.target.value = '';
   }
 
-  onMount(load);
+  onMount(async () => {
+    await load();
+    fetchRegistry('github', true);
+  });
+  const registryById = $derived(Object.fromEntries(registryModules.map((m) => [m.id, m])));
   const groups = $derived([...new Set(catalog.map((c) => c.category))]);
   const catById = $derived(Object.fromEntries(catalog.map((c) => [c.id, c.category])));
   const q = $derived(search.trim().toLowerCase());
@@ -284,7 +302,7 @@
 <div class="card" style="margin-bottom: 14px;">
   <div class="card-head">
     <span class="card-label">Installed External Modules</span>
-    <span class="badge ok mono">{installed.length} installed</span>
+    <span class="badge ok mono">{installed.length}{catalog.length ? ` / ${catalog.length}` : ''} installed</span>
   </div>
   {#if !filteredInstalled.length}
     <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
@@ -441,9 +459,16 @@
       </a>
     </div>
   </div>
+  {#if registryErr}
+    <div class="alert err" style="margin-bottom:10px;">Auto-fetch from GitHub Releases failed: {registryErr}</div>
+  {/if}
   {#if !registryModules.length}
     <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
-      No separate server needed — click <strong>Browse GitHub Releases</strong> to list standalone module bundles hosted directly on GitHub (<code class="mono" style="font-size:11px;">{defaultRegistryUrl || 'releases/download/beta/index-<os>-<arch>.json'}</code>), or download <code class="mono">.tar.gz</code> files manually from <strong>GitHub Releases → Assets</strong> or local <code class="mono">dist-modules/&lt;os&gt;-&lt;arch&gt;/</code>.
+      {#if registryFetched}
+        The remote GitHub Releases index (<code class="mono" style="font-size:11px;">{registrySourceUrl || defaultRegistryUrl}</code>) currently lists <strong>0 standalone module bundles</strong>. Once the rolling <code class="mono">beta</code> release is rebuilt with the updated <code class="mono">release.yml</code>, every module (including <code class="mono">containers</code> and <code class="mono">vms</code>) will show an <strong>Install</strong> button right below in <strong>Available External Modules</strong>.
+      {:else}
+        No separate server needed — click <strong>Browse GitHub Releases</strong> to list standalone module bundles hosted directly on GitHub (<code class="mono" style="font-size:11px;">{defaultRegistryUrl || 'releases/download/beta/index-<os>-<arch>.json'}</code>), or download <code class="mono">.tar.gz</code> files manually from <strong>GitHub Releases → Assets</strong> or local <code class="mono">dist-modules/&lt;os&gt;-&lt;arch&gt;/</code>.
+      {/if}
     </p>
   {:else}
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;font-size:12px;color:var(--text-muted);">
@@ -503,14 +528,14 @@
 
 <div class="card">
   <div class="card-head">
-    <span class="card-label">Tier 2 — Roadmap Module Catalog</span>
-    <span class="badge accent">On-demand binaries</span>
+    <span class="card-label">Available External Modules</span>
+    <span class="badge accent">{catalog.filter((c) => !installed.some((m) => m.id === c.id)).length} available · 0 MB idle</span>
   </div>
   {#if registryNote}
     <p style="margin: 0 0 12px; font-size: 12.5px; color: var(--text-muted);">{registryNote}</p>
   {/if}
   {#if !visibleGroups.length}
-    <div class="empty">No catalog modules match "{search}".</div>
+    <div class="empty">No modules match "{search}".</div>
   {/if}
   {#each visibleGroups as group}
     <h4 style="margin: 14px 0 8px; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted);">
@@ -518,19 +543,45 @@
     </h4>
     <div class="grid grid-3">
       {#each catalog.filter((c) => c.category === group && (!q || c.id.toLowerCase().includes(q) || (c.description || '').toLowerCase().includes(q))) as mod (mod.id)}
-        <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
+        {@const isInst = installed.some((m) => m.id === mod.id)}
+        {@const regItem = registryById[mod.id]}
+        <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; display:flex; flex-direction:column;">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
-            <strong style="font-size: 13px;">{mod.id}</strong>
-            <span class="badge">0 MB idle</span>
+            <strong style="font-size: 13px; display: inline-flex; align-items: center; gap: 6px;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d={moduleIcon(mod.id)} />
+              </svg>
+              {mod.id}
+            </strong>
+            <span class={`badge ${isInst ? 'ok' : ''}`}>{isInst ? 'installed' : '0 MB idle'}</span>
           </div>
-          <p style="font-size: 12px; color: var(--text-muted); margin: 5px 0 8px;">{mod.description}</p>
-          <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+          <p style="font-size: 12px; color: var(--text-muted); margin: 5px 0 8px; flex:1;">{mod.description}</p>
+          <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px;">
             {#each mod.os as os}
               <span class="badge mono">{os}</span>
             {/each}
             {#each mod.capabilities as cap}
               <span class="badge warn mono">{cap}</span>
             {/each}
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            {#if isInst}
+              <button class="btn sm primary" onclick={() => onOpenModule(mod.id)}>Open</button>
+            {/if}
+            {#if regItem}
+              <button
+                class={`btn sm ${isInst ? '' : 'primary'}`}
+                disabled={busy || !isAdmin}
+                title={!isAdmin ? 'Admin role required' : ''}
+                onclick={() => installRemote(regItem)}
+              >{isInst ? 'Reinstall' : 'Install'}</button>
+              <span class="mono" style="font-size:10.5px;color:var(--text-dim);">v{regItem.version}</span>
+            {:else if !isInst}
+              <button class="btn sm" onclick={() => fetchRegistry('github')} disabled={regBusy}>
+                {regBusy ? 'Checking…' : 'Check Releases'}
+              </button>
+              <span class="badge" style="font-size:10px;">Pending release</span>
+            {/if}
           </div>
         </div>
       {/each}

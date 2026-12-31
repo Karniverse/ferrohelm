@@ -165,7 +165,6 @@
   }
 
   onMount(() => {
-    createTab();
     resizeObs = new ResizeObserver(() => {
       const tab = tabs.find((t) => t.id === activeId);
       if (tab && safeFit(tab)) {
@@ -199,7 +198,7 @@
       <button class="btn ghost sm" onclick={() => closeTab(tab.id)} aria-label={`Close ${tab.label}`}>×</button>
     </div>
   {/each}
-  <button class="btn sm" onclick={createTab} style="margin-left: 4px;">+ New Shell</button>
+  <button class="btn sm" onclick={createTab} style="margin-left: 4px;">{tabs.length ? '+ New Shell' : 'Launch Terminal'}</button>
   {#if activeId && tabs.find((t) => t.id === activeId)?.status !== 'connected'}
     <button class="btn sm" onclick={() => { const t = tabs.find((x) => x.id === activeId); if (t) connectSocket(t); }}>Reconnect</button>
   {/if}
@@ -209,6 +208,22 @@
 </div>
 
 <div bind:this={stageEl} style="flex: 1; background: #0a0c0f; padding: 6px; min-height: 0; position: relative; overflow: hidden;">
+  {#if !tabs.length}
+    <div style="height: 100%; display: grid; place-items: center; padding: 24px;">
+      <div style="max-width: 420px; width: 100%; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; padding: 26px; text-align: center;">
+        <div style="width: 44px; height: 44px; margin: 0 auto 14px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center;">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="4 17 10 11 4 5" /><line x1="12" y1="19" x2="20" y2="19" />
+          </svg>
+        </div>
+        <h3 style="margin: 0 0 6px; font-size: 16px;">Interactive Host Terminal</h3>
+        <p style="margin: 0 0 18px; font-size: 13px; color: var(--text-muted); line-height: 1.5;">
+          No shell session is started automatically. Click below to open an interactive PTY running as the FerroHelm service user.
+        </p>
+        <button class="btn primary" onclick={createTab}>Launch Terminal</button>
+      </div>
+    </div>
+  {/if}
   {#each tabs as tab (tab.id)}
     <div
       bind:this={paneEls[tab.id]}

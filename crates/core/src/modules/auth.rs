@@ -360,6 +360,77 @@ fn verify_totp(secret_b32: &str, code: &str, now_secs: u64, last_step: u64) -> O
 }
 
 impl AuthStore {
+    pub fn parse_role_cli(s: &str) -> Result<Role, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "admin" => Ok(Role::Admin),
+            "operator" => Ok(Role::Operator),
+            "viewer" => Ok(Role::Viewer),
+            other => Err(format!("invalid role '{other}' (expected admin, operator, or viewer)")),
+        }
+    }
+
+    /// Create a user directly in `<data_dir>/auth.json` for CLI / post-install provisioning.
+    pub fn create_user_cli(
+        data_dir: &FsPath,
+        username: &str,
+        password: &str,
+        role: Role,
+    ) -> Result<(), String> {
+        let username = username.trim();
+        if !valid_username(username) {
+            return Err("invalid username (1-64 chars: letters, digits, ., _, -)".into());
+        }
+        if password.len() < 8 {
+            return Err("password must be at least 8 characters".into());
+        }
+        std::fs::create_dir_all(data_dir)
+            .map_err(|e| format!("failed to create data dir {}: {e}", data_dir.display()))?;
+        let path = data_dir.join("auth.json");
+        let mut config = if path.exists() {
+            let raw = std::fs::read_to_string(&path)
+                .map_err(|e| format!("failed reading {}: {e}", path.display()))?;
+            match serde_json::from_str::<AuthFile>(&raw)
+                .map_err(|e| format!("invalid {}: {e}", path.display()))?
+            {
+                AuthFile::V2(v2) => v2,
+                AuthFile::V1(v1) => AuthConfigV2 {
+                    version: 2,
+                    users: vec![UserRecord {
+                        id: "u-admin".into(),
+                        username: v1.username,
+                        password_hash: v1.password_hash,
+                        role: Role::Admin,
+                        disabled: false,
+                        totp: None,
+                        created_at_ms: unix_ms(),
+                    }],
+                    tokens: Vec::new(),
+                },
+            }
+        } else {
+            AuthConfigV2 {
+                version: 2,
+                users: Vec::new(),
+                tokens: Vec::new(),
+            }
+        };
+        if config.users.iter().any(|u| u.username == username) {
+            return Err(format!("user '{username}' already exists"));
+        }
+        let hash = Self::hash_password_sync(password)?;
+        config.users.push(UserRecord {
+            id: Self::random_hex(8),
+            username: username.to_string(),
+            password_hash: hash,
+            role,
+            disabled: false,
+            totp: None,
+            created_at_ms: unix_ms(),
+        });
+        Self::persist(&path, &config)
+            .map_err(|e| format!("failed writing {}: {e}", path.display()))
+    }
+
     pub fn load(data_dir: &FsPath) -> io::Result<Self> {
         let path = data_dir.join("auth.json");
         let config = if path.exists() {

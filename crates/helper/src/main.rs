@@ -11,7 +11,8 @@ use ferrohelm_sdk::helper::{
     MAX_CONFIG_BYTES, MailQueueVerb, PackageJobKind, PowerVerb, VmVerb, is_sensitive_key_path,
     validate_config_path, validate_firewall_comment, validate_firewall_from,
     validate_firewall_port, validate_governor, validate_package_name, validate_queue_id,
-    validate_signal_pid, validate_sysctl, validate_unit_name, validate_vm_name,
+    validate_release_tag, validate_signal_pid, validate_sysctl, validate_unit_name,
+    validate_vm_name,
 };
 #[cfg(unix)]
 use std::collections::VecDeque;
@@ -500,7 +501,100 @@ fn dispatch(op: HelperOp, peer_pid: u32) -> Result<serde_json::Value, String> {
         HelperOp::PackageJobStart { job } => start_pkg_job(job),
         HelperOp::PackageJobStatus { job_id } => get_pkg_job_status(job_id.as_deref()),
         HelperOp::ProcessSignal { pid, force } => run_process_signal(pid, force, peer_pid),
+        HelperOp::SelfUpdate { tag } => run_self_update(&tag),
     }
+}
+
+#[cfg(unix)]
+fn run_self_update(tag: &str) -> Result<serde_json::Value, String> {
+    validate_release_tag(tag)?;
+    let curl_bin = find_bin("curl");
+    if !Path::new(&curl_bin).is_file() {
+        return Err("curl is required for self-update".into());
+    }
+    let install_url = "https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh";
+    let systemd_run = find_bin("systemd-run");
+    if Path::new(&systemd_run).is_file() && Path::new("/run/systemd/system").is_dir() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let unit = format!("ferrohelm-self-update-{ts}");
+        // Run in a transient systemd unit outside ferrohelm-helper.service's cgroup & PrivateTmp
+        // so stopping ferrohelm-helper during upgrade never kills the updater mid-flight.
+        let script = r#"sleep 2
+TMP="$(mktemp /tmp/ferrohelm-upd.XXXXXX)" || exit 1
+trap 'rm -f "$TMP"' EXIT
+"$2" --proto '=https' --tlsv1.2 --proto-redir '=https' --connect-timeout 10 --max-time 30 -fsSL "$3" -o "$TMP" || exit 1
+head -n 1 "$TMP" | grep -q '^#!/bin/sh' || exit 1
+/bin/sh "$TMP" --version "$1" --yes"#;
+        let out = Command::new(&systemd_run)
+            .args([
+                &format!("--unit={unit}"),
+                "--description=FerroHelm Self-Update",
+                "--collect",
+                "/bin/sh",
+                "-c",
+                script,
+                "_",
+                tag,
+                &curl_bin,
+                install_url,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("systemd-run failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "failed to schedule update unit: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        return Ok(json!({ "ok": true, "mode": "systemd-run", "unit": unit, "tag": tag }));
+    }
+
+    // Fallback for non-systemd hosts: fetch to private root temp file and spawn detached shell.
+    let tmp_path = format!("/tmp/ferrohelm-self-update-{}.sh", std::process::id());
+    let dl = Command::new(&curl_bin)
+        .args([
+            "--proto", "=https", "--tlsv1.2", "--proto-redir", "=https",
+            "--connect-timeout", "10", "--max-time", "30",
+            "-fsSL", install_url, "-o", &tmp_path,
+        ])
+        .output()
+        .map_err(|e| format!("curl download failed: {e}"))?;
+    if !dl.status.success() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to download install.sh: {}",
+            String::from_utf8_lossy(&dl.stderr).trim()
+        ));
+    }
+    let content = std::fs::read_to_string(&tmp_path).unwrap_or_default();
+    if !content.starts_with("#!/bin/sh") {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("downloaded install.sh failed header validation".into());
+    }
+    let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o700));
+    Command::new("/bin/sh")
+        .args([
+            "-c",
+            "sleep 2; /bin/sh \"$1\" --version \"$2\" --yes >/var/log/ferrohelm-update.log 2>&1; rc=$?; rm -f \"$1\"; exit $rc",
+            "_",
+            &tmp_path,
+            tag,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("failed to launch updater: {e}")
+        })?;
+    Ok(json!({ "ok": true, "mode": "detached", "tag": tag }))
 }
 
 #[cfg(unix)]

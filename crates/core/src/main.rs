@@ -18,11 +18,49 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+#[cfg(feature = "mod-auth")]
+fn read_password_prompt(prompt: &str) -> Result<String, String> {
+    use std::io::{self, BufRead, Write};
+    eprint!("{prompt}");
+    let _ = io::stderr().flush();
+    #[cfg(unix)]
+    let saved_term = unsafe {
+        if libc::isatty(libc::STDIN_FILENO) == 1 {
+            let mut term: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut term) == 0 {
+                let mut quiet = term;
+                quiet.c_lflag &= !libc::ECHO;
+                let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &quiet);
+                Some(term)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let mut line = String::new();
+    let res = io::stdin().lock().read_line(&mut line);
+    #[cfg(unix)]
+    if let Some(term) = saved_term {
+        unsafe {
+            let _ = libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term);
+        }
+        eprintln!();
+    }
+    res.map_err(|e| format!("failed reading password: {e}"))?;
+    Ok(line.trim_end_matches(&['\r', '\n'][..]).to_string())
+}
+
 fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
 
     // First pass: check --help / --version / --data-dir so settings.json loads from the right place.
     let mut data_dir = PathBuf::from("data");
+    let mut create_user: Option<String> = None;
+    let mut create_role = String::from("admin");
+    let mut create_password: Option<String> = None;
+    let mut password_stdin = false;
     let mut i = 0;
     while i < raw_args.len() {
         match raw_args[i].as_str() {
@@ -39,6 +77,10 @@ fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
                      --trusted-key <hex>   Trusted Ed25519 module pubkey (repeatable)\n  \
                      --mod-idle-secs <n>   Override default external module idle exit\n  \
                      --helper-socket <p>   Linux helper Unix socket path\n  \
+                     --create-user <name>  Create a user in <data-dir>/auth.json and exit\n  \
+                     --role <role>         Role for --create-user: admin | operator | viewer (default: admin)\n  \
+                     --password <pw>       Password for --create-user (prefer --password-stdin)\n  \
+                     --password-stdin      Read --create-user password from stdin\n  \
                      --tls-cert <pem>      TLS cert PEM (requires --features tls)\n  \
                      --tls-key <pem>       TLS private key PEM (requires --features tls)\n  \
                      --version             Print version and enabled modules",
@@ -66,9 +108,77 @@ fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
                 );
                 i += 1;
             }
+            "--create-user" => {
+                create_user = Some(
+                    raw_args
+                        .get(i + 1)
+                        .ok_or("--create-user requires a username")?
+                        .clone(),
+                );
+                i += 1;
+            }
+            "--role" => {
+                create_role = raw_args
+                    .get(i + 1)
+                    .ok_or("--role requires admin, operator, or viewer")?
+                    .clone();
+                i += 1;
+            }
+            "--password" => {
+                create_password = Some(
+                    raw_args
+                        .get(i + 1)
+                        .ok_or("--password requires a value")?
+                        .clone(),
+                );
+                i += 1;
+            }
+            "--password-stdin" => {
+                password_stdin = true;
+            }
             _ => {}
         }
         i += 1;
+    }
+
+    if let Some(username) = create_user {
+        #[cfg(feature = "mod-auth")]
+        {
+            use std::io::BufRead;
+            let role = modules::auth::AuthStore::parse_role_cli(&create_role)?;
+            let pw = if let Some(p) = create_password {
+                p
+            } else if password_stdin {
+                let mut line = String::new();
+                std::io::stdin()
+                    .lock()
+                    .read_line(&mut line)
+                    .map_err(|e| format!("failed reading password from stdin: {e}"))?;
+                line.trim_start_matches('\u{feff}')
+                    .trim_end_matches(&['\r', '\n'][..])
+                    .to_string()
+            } else {
+                let p1 = read_password_prompt("New password (min 8 chars): ")?;
+                let p2 = read_password_prompt("Confirm password: ")?;
+                if p1 != p2 {
+                    return Err("passwords do not match".into());
+                }
+                p1
+            };
+            modules::auth::AuthStore::create_user_cli(&data_dir, &username, &pw, role)?;
+            println!(
+                "Created user '{}' (role: {}) in {}",
+                username.trim(),
+                role.as_str(),
+                data_dir.join("auth.json").display()
+            );
+            return Ok(None);
+        }
+        #[cfg(not(feature = "mod-auth"))]
+        {
+            let _ = (username, create_role, create_password, password_stdin);
+            return Err("--create-user requires building with the 'mod-auth' feature".into());
+        }
     }
 
     let settings = AppSettings::load(&data_dir);
@@ -304,6 +414,7 @@ async fn main() {
 
     #[cfg(feature = "mod-market")]
     crate::modules::runner::spawn_idle_reaper(state.modules.clone());
+    modules::updates::spawn_update_checker(state.clone());
 
     #[cfg(feature = "tls")]
     if let (Some(cert), Some(key)) = (&config.tls_cert, &config.tls_key) {

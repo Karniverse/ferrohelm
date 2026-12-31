@@ -38,6 +38,9 @@ PORT_SET=0
 FILE_ROOT_SET=0
 MODULES_SET=0
 HELPER_SET=0
+ADMIN_USER=""
+ADMIN_PASSWORD=""
+ADMIN_PASSWORD_STDIN=0
 
 TMP_DIR=""
 
@@ -91,6 +94,8 @@ OPTIONS:
   --no-helper           Skip ferrohelm-helper privileged daemon (read-only core)
   --no-systemd          Install binaries (and optional modules) without systemd units
   --no-start            Install systemd units but do not enable/start them
+  --admin-user <name>   Create an initial admin user after install (e.g. admin)
+  --admin-password-stdin Read --admin-user password from stdin (local sh install.sh only)
   --skip-verify         Skip SHA-256 verification against SHA256SUMS.txt
   --uninstall           Stop/disable units and remove installed binaries & unit files
   --purge               With --uninstall, also delete --data-dir and ferrohelm system user
@@ -134,6 +139,8 @@ parse_args() {
       --no-helper)    INSTALL_HELPER=0; HELPER_SET=1; shift ;;
       --no-systemd)   USE_SYSTEMD=0; START_SERVICES=0; shift ;;
       --no-start)     START_SERVICES=0; shift ;;
+      --admin-user)   need_value "$@"; ADMIN_USER="$2"; shift 2 ;;
+      --admin-password-stdin) ADMIN_PASSWORD_STDIN=1; shift ;;
       --skip-verify)  SKIP_VERIFY=1; shift ;;
       --uninstall)    UNINSTALL=1; shift ;;
       --purge)        PURGE=1; shift ;;
@@ -201,6 +208,17 @@ validate_inputs() {
   fi
   if [ -n "$ARCHIVE_PATH" ] && [ ! -f "$ARCHIVE_PATH" ]; then
     die "archive not found: $ARCHIVE_PATH"
+  fi
+  if [ -n "$ADMIN_USER" ]; then
+    case "$ADMIN_USER" in
+      *[!A-Za-z0-9._-]*|'') die "invalid --admin-user '$ADMIN_USER' (allowed: letters, digits, ., _, -)" ;;
+    esac
+    if [ "${#ADMIN_USER}" -gt 64 ]; then
+      die "--admin-user must be at most 64 characters"
+    fi
+  fi
+  if [ "$ADMIN_PASSWORD_STDIN" -eq 1 ] && [ -z "$ADMIN_USER" ]; then
+    die "--admin-password-stdin requires --admin-user <name>"
   fi
 }
 
@@ -607,6 +625,46 @@ do_uninstall() {
   fi
 }
 
+create_initial_admin_user() {
+  if [ -z "$ADMIN_USER" ]; then
+    return
+  fi
+  if [ -z "$ADMIN_PASSWORD" ]; then
+    if [ "$ADMIN_PASSWORD_STDIN" -eq 1 ]; then
+      IFS= read -r ADMIN_PASSWORD || ADMIN_PASSWORD=""
+    elif can_prompt_tty; then
+      ADMIN_PASSWORD="$(prompt_tty_secret "  Admin password for '$ADMIN_USER' (min 8 chars): ")"
+      _pw2="$(prompt_tty_secret "  Confirm password: ")"
+      if [ "$ADMIN_PASSWORD" != "$_pw2" ]; then
+        ADMIN_PASSWORD=""
+        _pw2=""
+        die "admin passwords do not match"
+      fi
+      _pw2=""
+    else
+      die "--admin-user requires --admin-password-stdin in non-interactive mode"
+    fi
+  fi
+  if [ "${#ADMIN_PASSWORD}" -lt 8 ]; then
+    ADMIN_PASSWORD=""
+    die "admin password must be at least 8 characters"
+  fi
+  info "Creating initial admin user '$ADMIN_USER'..."
+  if id -u ferrohelm >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
+    printf '%s\n' "$ADMIN_PASSWORD" | runuser -u ferrohelm -- "$PREFIX/ferrohelm" --data-dir "$DATA_DIR" --create-user "$ADMIN_USER" --role admin --password-stdin
+  elif id -u ferrohelm >/dev/null 2>&1 && command -v su >/dev/null 2>&1; then
+    printf '%s\n' "$ADMIN_PASSWORD" | su -s /bin/sh ferrohelm -c "'$PREFIX/ferrohelm' --data-dir '$DATA_DIR' --create-user '$ADMIN_USER' --role admin --password-stdin"
+  else
+    printf '%s\n' "$ADMIN_PASSWORD" | "$PREFIX/ferrohelm" --data-dir "$DATA_DIR" --create-user "$ADMIN_USER" --role admin --password-stdin
+  fi
+  ADMIN_PASSWORD=""
+  if [ -f "$DATA_DIR/auth.json" ]; then
+    chown ferrohelm:ferrohelm "$DATA_DIR/auth.json" 2>/dev/null || true
+    chmod 0600 "$DATA_DIR/auth.json"
+  fi
+  ok "Created admin user '$ADMIN_USER'."
+}
+
 print_summary() {
   listen_addr="$(format_listen_addr "$BIND_HOST" "$PORT")"
   probe_host="$(probe_host_for_bind "$BIND_HOST")"
@@ -644,6 +702,10 @@ print_summary() {
   if [ "$MODULES" = "none" ]; then
     printf "\n  Tip: Install signed modules later from the UI (Modules tab), or re-run with --modules all.\n"
   fi
+  if [ ! -f "$DATA_DIR/auth.json" ]; then
+    printf "\n  Create an admin account from terminal anytime:\n"
+    printf "    sudo -u ferrohelm %s/ferrohelm --data-dir %s --create-user admin --role admin\n" "$PREFIX" "$DATA_DIR"
+  fi
   printf "  Uninstall: sudo sh install.sh --uninstall  (add --purge to remove %s)\n\n" "$DATA_DIR"
 }
 
@@ -669,6 +731,15 @@ prompt_tty() {
   printf "%s" "$1" > /dev/tty
   IFS= read -r _ans < /dev/tty || _ans=""
   printf '%s' "$_ans"
+}
+
+prompt_tty_secret() {
+  printf "%s" "$1" > /dev/tty
+  stty -echo < /dev/tty 2>/dev/null || true
+  IFS= read -r _sec < /dev/tty || _sec=""
+  stty echo < /dev/tty 2>/dev/null || true
+  printf "\n" > /dev/tty
+  printf '%s' "$_sec"
 }
 
 run_interactive_wizard() {
@@ -712,8 +783,33 @@ run_interactive_wizard() {
     *) INSTALL_HELPER=1 ;;
   esac
 
+  if [ ! -f "$DATA_DIR/auth.json" ] && [ -z "$ADMIN_USER" ]; then
+    ans="$(prompt_tty "  Create initial admin user now? [y/N]: ")"
+    case "$ans" in
+      y|Y|yes|YES)
+        _u="$(prompt_tty "  Admin username [admin]: ")"
+        ADMIN_USER="${_u:-admin}"
+        case "$ADMIN_USER" in
+          *[!A-Za-z0-9._-]*|'') die "invalid username '$ADMIN_USER'" ;;
+        esac
+        _p1="$(prompt_tty_secret "  Admin password (min 8 chars): ")"
+        _p2="$(prompt_tty_secret "  Confirm password: ")"
+        if [ "$_p1" != "$_p2" ]; then
+          _p1=""; _p2=""
+          die "passwords do not match"
+        fi
+        if [ "${#_p1}" -lt 8 ]; then
+          _p1=""; _p2=""
+          die "password must be at least 8 characters"
+        fi
+        ADMIN_PASSWORD="$_p1"
+        _p1=""; _p2=""
+        ;;
+    esac
+  fi
+
   printf "\n"
-  info "Summary: $(format_listen_addr "$BIND_HOST" "$PORT") | modules=$MODULES | helper=$([ "$INSTALL_HELPER" -eq 1 ] && echo yes || echo no)"
+  info "Summary: $(format_listen_addr "$BIND_HOST" "$PORT") | modules=$MODULES | helper=$([ "$INSTALL_HELPER" -eq 1 ] && echo yes || echo no)$([ -n "$ADMIN_USER" ] && printf ' | admin=%s' "$ADMIN_USER" || printf '')"
   ans="$(prompt_tty "  Proceed with installation? [Y/n]: ")"
   case "$ans" in
     n|N|no|NO) info "Installation cancelled."; exit 0 ;;
@@ -760,6 +856,7 @@ main() {
     info "  File root:   $FILE_ROOT"
     info "  Modules:     $MODULES"
     info "  Helper:      $([ "$INSTALL_HELPER" -eq 1 ] && echo enabled || echo disabled)"
+    info "  Admin user:  $([ -n "$ADMIN_USER" ] && echo "$ADMIN_USER" || echo "(create in UI or --create-user)")"
     info "  systemd:     $(has_systemd && echo "yes (start=$START_SERVICES)" || echo "no")"
     info "  Verify SHA:  $([ "$SKIP_VERIFY" -eq 1 ] && echo "skipped" || echo "SHA256SUMS.txt")"
     exit 0
@@ -824,6 +921,8 @@ main() {
 
   chown -R ferrohelm:ferrohelm "$DATA_DIR"
   chmod 0750 "$DATA_DIR"
+
+  create_initial_admin_user
 
   if has_systemd; then
     info "Writing hardened systemd socket-activation units..."

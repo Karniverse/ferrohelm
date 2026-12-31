@@ -59,6 +59,12 @@ fn default_view() -> String {
 fn default_sidebar_grouping() -> String {
     "category".into()
 }
+fn default_update_channel() -> String {
+    "beta".into()
+}
+fn default_update_hours() -> u64 {
+    24
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -102,6 +108,17 @@ pub struct AppSettings {
     pub ignored_doctor_checks: Vec<String>,
     #[serde(default)]
     pub module_categories: BTreeMap<String, String>,
+    // Self-updater preferences (backward-compatible)
+    #[serde(default = "default_true")]
+    pub update_check_enabled: bool,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    #[serde(default = "default_update_hours")]
+    pub update_check_interval_hours: u64,
+    #[serde(default)]
+    pub update_auto_apply: bool,
+    #[serde(default = "default_true")]
+    pub update_notify_banner: bool,
 }
 
 impl Default for AppSettings {
@@ -135,6 +152,11 @@ impl Default for AppSettings {
             highlight_external_modules: true,
             ignored_doctor_checks: Vec::new(),
             module_categories: BTreeMap::new(),
+            update_check_enabled: true,
+            update_channel: default_update_channel(),
+            update_check_interval_hours: default_update_hours(),
+            update_auto_apply: false,
+            update_notify_banner: true,
         }
     }
 }

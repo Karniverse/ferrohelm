@@ -206,6 +206,29 @@ pub enum HelperOp {
         #[serde(default)]
         force: bool,
     },
+    SelfUpdate {
+        tag: String,
+    },
+}
+
+/// Validates a GitHub release tag for self-update (`beta`, `auto`, or `vX.Y.Z[-pre]`).
+pub fn validate_release_tag(tag: &str) -> Result<(), &'static str> {
+    if tag.is_empty() || tag.len() > 64 || tag != tag.trim() {
+        return Err("release tag must be 1-64 characters with no surrounding whitespace");
+    }
+    if tag == "beta" || tag == "auto" {
+        return Ok(());
+    }
+    if !tag.starts_with('v') || tag.contains("..") {
+        return Err("release tag must be 'beta', 'auto', or start with 'v' (e.g. v0.2.0)");
+    }
+    if !tag
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    {
+        return Err("release tag contains disallowed characters");
+    }
+    Ok(())
 }
 
 /// Validates a firewall port or port range (`1..=65535` or `start:end`).
@@ -537,5 +560,19 @@ mod tests {
         assert!(is_sensitive_key_path("/etc/bind/rndc.key"));
         assert!(is_sensitive_key_path("/etc/nginx/ssl/privkey.pem"));
         assert!(!is_sensitive_key_path("/etc/nginx/nginx.conf"));
+    }
+
+    #[test]
+    fn release_tag_validation() {
+        assert!(validate_release_tag("beta").is_ok());
+        assert!(validate_release_tag("auto").is_ok());
+        assert!(validate_release_tag("v0.2.0").is_ok());
+        assert!(validate_release_tag("v1.0.0-rc.1+build.4").is_ok());
+        assert!(validate_release_tag("").is_err());
+        assert!(validate_release_tag(" beta ").is_err());
+        assert!(validate_release_tag("beta;id").is_err());
+        assert!(validate_release_tag("v1..2").is_err());
+        assert!(validate_release_tag("../x").is_err());
+        assert!(validate_release_tag("0.2.0").is_err());
     }
 }

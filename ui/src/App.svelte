@@ -20,6 +20,7 @@
   import MarketView from './views/MarketView.svelte';
   import AuthView from './views/AuthView.svelte';
   import SettingsView from './views/SettingsView.svelte';
+  import UpdatesView from './views/UpdatesView.svelte';
   import ExternalModuleView from './views/ExternalModuleView.svelte';
   import CommandPalette from './components/CommandPalette.svelte';
   import BrandMark from './components/BrandMark.svelte';
@@ -35,6 +36,7 @@
     { id: 'terminal', category: 'System', label: 'Terminal', icon: 'm4 8 5 4-5 4m7 0h9', adminOnly: true },
     { id: 'market', category: 'System', label: 'Modules', icon: 'M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z' },
     { id: 'auth', category: 'Admin', label: 'Security', icon: 'M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7z' },
+    { id: 'updates', category: 'Admin', label: 'Updates', icon: 'M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6' },
     { id: 'settings', category: 'Admin', label: 'Settings', icon: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-3a7.4 7.4 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7.3 7.3 0 0 0-1.7-1L14.8 3h-4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.4-1-2 3.4 2 1.6a7.4 7.4 0 0 0 0 2l-2 1.6 2 3.4 2.4-1c.5.4 1.1.8 1.7 1l.4 2.6h4l.4-2.6c.6-.2 1.2-.6 1.7-1l2.4 1 2-3.4-2-1.6c.1-.3.1-.7.1-1z' },
   ];
 
@@ -56,7 +58,11 @@
     ...DEFAULT_UI_PREFS,
     ...cachedPrefs,
     module_categories: {},
+    update_available: false,
+    update_latest_tag: '',
+    update_notify_banner: true,
   });
+  let updateBannerDismissed = $state(false);
   let externalModules = $state([]);
   let activeTab = $state(readHashTab());
   let mobileMenu = $state(false);
@@ -87,7 +93,7 @@
   }
 
   function isNavVisible(item) {
-    if (['overview', 'specs', 'fleet', 'settings'].includes(item.id)) return true;
+    if (['overview', 'specs', 'fleet', 'updates', 'settings'].includes(item.id)) return true;
     if (item.adminOnly && session?.role && session.role !== 'admin') return false;
     return sysMeta.modules.length === 0 || sysMeta.modules.includes(item.id);
   }
@@ -163,6 +169,7 @@
     logs: 'journald events audit tail',
     market: 'install modules bundles store github',
     auth: 'security users rbac role password 2fa totp tokens',
+    updates: 'update upgrade release version changelog auto checker',
     settings: 'theme accent font port bind diagnostics',
     packages: 'pkg apt dpkg deb pacman apk dnf yum upgrade update',
     firewall: 'fw ufw nft nftables iptables fail2ban ports',
@@ -283,6 +290,7 @@
       activeTab !== 'overview' &&
       activeTab !== 'specs' &&
       activeTab !== 'fleet' &&
+      activeTab !== 'updates' &&
       activeTab !== 'settings' &&
       !activeTab.startsWith('ext:') &&
       meta.modules?.length &&
@@ -533,7 +541,9 @@
                 <path d={item.icon} />
               </svg>
               <span class="nav-label" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{item.label}</span>
-              {#if item.isExternal && item.running}
+              {#if item.id === 'updates' && sysMeta.update_available && sysMeta.update_notify_banner}
+                <span class="ext-run-dot" style="background: var(--accent);" title={`Update available: ${sysMeta.update_latest_tag || 'new release'}`}></span>
+              {:else if item.isExternal && item.running}
                 <span class="ext-run-dot" title={`Running (PID ${item.pid})`}></span>
               {:else if item.isExternal && sysMeta.highlight_external_modules}
                 <span class="ext-pill">ext</span>
@@ -631,6 +641,10 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3 4 7v6c0 4.5 3.4 7.7 8 9 4.6-1.3 8-4.5 8-9V7z" /></svg>
                   <span>Security &amp; 2FA</span>
                 </button>
+                <button class="acct-item" role="menuitem" onclick={() => selectTab('updates')}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
+                  <span>Updates{sysMeta.update_available ? ' •' : ''}</span>
+                </button>
                 <button class="acct-item" role="menuitem" onclick={() => selectTab('settings')}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
                   <span>Settings</span>
@@ -653,6 +667,15 @@
       </header>
 
       <main class="content" class:flush={activeTab === 'terminal'}>
+        {#if sysMeta.update_available && sysMeta.update_notify_banner && !updateBannerDismissed && activeTab !== 'updates'}
+          <div class="alert" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-color:var(--accent);background:var(--surface-elev);margin-bottom:12px;">
+            <span style="flex:1;min-width:200px;">
+              FerroHelm update <strong class="mono">{sysMeta.update_latest_tag || 'available'}</strong> is ready.
+            </span>
+            <button class="btn primary sm" onclick={() => selectTab('updates')}>View Update</button>
+            <button class="btn ghost sm" onclick={() => (updateBannerDismissed = true)}>Dismiss</button>
+          </div>
+        {/if}
         {#if activeTab === 'overview'}
           <OverviewView {session} onNavigate={selectTab} onOpenPalette={() => (paletteOpen = true)} />
         {:else if activeTab === 'specs'}
@@ -691,6 +714,18 @@
           />
         {:else if activeTab === 'auth'}
           <AuthView {session} onLogout={logout} onTotpChanged={(v) => (session = { ...session, totp_enabled: v })} />
+        {:else if activeTab === 'updates'}
+          <UpdatesView
+            {session}
+            onStatusChanged={(upd) => {
+              sysMeta = {
+                ...sysMeta,
+                update_available: Boolean(upd?.state?.update_available),
+                update_latest_tag: upd?.state?.latest_tag || '',
+                update_notify_banner: upd?.settings?.update_notify_banner ?? sysMeta.update_notify_banner,
+              };
+            }}
+          />
         {:else if activeTab === 'settings'}
           <SettingsView {session} onApplied={onSettingsApplied} onPreview={applyLiveUiObject} />
         {:else if activeExtId}
