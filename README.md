@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/Karniverse/ferrohelm/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Karniverse/ferrohelm/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI" alt="CI" /></a>
-  <a href="https://github.com/Karniverse/ferrohelm/releases"><img src="https://img.shields.io/github/v/release/Karniverse/ferrohelm?include_prereleases&sort=date&style=flat-square&color=e07a3f&label=release" alt="Release" /></a>
+  <a href="https://github.com/Karniverse/ferrohelm/releases"><img src="https://img.shields.io/github/v/release/Karniverse/ferrohelm?style=flat-square&color=e07a3f&label=release" alt="Release" /></a>
   <a href="https://github.com/Karniverse/ferrohelm/releases"><img src="https://img.shields.io/github/downloads/Karniverse/ferrohelm/total?style=flat-square&color=2563eb&label=downloads" alt="Downloads" /></a>
   <a href="https://github.com/Karniverse/ferrohelm/stargazers"><img src="https://img.shields.io/github/stars/Karniverse/ferrohelm?style=flat-square&color=d97706" alt="GitHub Stars" /></a>
   <a href="https://github.com/Karniverse/ferrohelm/commits/main"><img src="https://img.shields.io/github/last-commit/Karniverse/ferrohelm?style=flat-square&label=last%20commit" alt="Last Commit" /></a>
@@ -28,7 +28,7 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 
 > Built for low-RAM homelabs, single-board computers (`aarch64`), VPS nodes, and Windows servers—without Docker, Node runtimes, or heavy background daemons.
 
-**Status:** Enterprise Edition (Phase 4 + UX/Specs/Fleet Wave Complete) — **25 crates**, **7 built-in + 21 external modules** (incl. **Ferron** web-proxy & Podman Quadlet), **`51/51`** unit tests, **`169/169`** live API/RBAC/helper/gzip checks, live browser QA verified (desktop + `390×844` mobile, **`0` console errors**) on Debian 13 at **`2.3 MB`** binary & **`5.28 MB` glibc RSS** (`5,408 kB`)
+**Status:** **v1.0 Stable Ready** — **25 crates**, **8 core views + 21 external modules** (incl. **Ferron** visual editor, `systemd` unit/drop-in editor, Firewall port→process inspector, Process Details, Live Package Progress, Unmounted Storage, Shares visual editor, ARM64 SBC Device Tree specs, Self-Updater & Per-Module Updates), standalone [custom module template](templates/module-template/), automated SemVer stable releases, **`2.5 MB`** Linux binary & **`~2.5–5.3 MB`** idle RSS (**`0 MB`** w/ `systemd` socket activation).
 
 ---
 
@@ -54,8 +54,8 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 | **Linux `x86_64-unknown-linux-musl` static (CI measured)** | **1.8 MB** (includes embedded Svelte 5 + `xterm.js`) |
 | **Windows `x86_64-pc-windows-msvc` core (`ferrohelm.exe`)** | **1.78 MB** (`1,826 KB`, incl. Ed25519 + runner + Settings + UI) |
 | **Linux privileged helper (`ferrohelm-helper`)** | **123 KB** (Windows stub; Linux `musl` built in CI) |
-| **Linux `x86_64-gnu` core (`ferrohelm`, Debian 13 measured)** | **2.3 MB** (pre-gzipped UI saved **`339.0 KiB`**; incl. Specs/Fleet/Time-Machine/RBAC/2FA/`xterm.js`) |
-| **Linux privileged helper (`ferrohelm-helper`, Debian 13 measured)** | **501 KB** (**2.18 MB** RSS, 1 thread, `0`-wakeup `poll()`) |
+| **Linux `x86_64-gnu` core (`ferrohelm`, Debian 13 measured)** | **2.5 MB** (pre-gzipped UI saved **`397.6 KiB`**; incl. Updater/Specs/Fleet/Process Inspector/RBAC/2FA/`xterm.js`) |
+| **Linux privileged helper (`ferrohelm-helper`, Debian 13 measured)** | **~623 KB** (`0 MB` idle socket-activated; `0`-wakeup `poll()`) |
 | **Linux `musl` idle / active RSS (Phase 2D baseline)** | **1.71 MB** idle · **2.56 MB** active (`ferrohelm-helper`: **428 KB** idle) |
 | **Linux glibc RSS (all 21 external modules installed & stopped)** | **5.28 MB (`5,408 kB`)** post-Argon2id (`mallopt(M_MMAP_THRESHOLD, 128K)`) |
 | **External modules (21 total, Debian 13 / Windows signed bundles)** | **188–284 KB** `.tar.gz` (Linux) · **147–192 KB** `.tar.gz` (Windows) (**0 MB idle** when stopped) |
@@ -100,14 +100,20 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MODULES.md](docs/MODU
 ```text
 ferrohelm/
 ├── Cargo.toml                  # Workspace config & size-optimized release profile
+├── install.sh                  # One-liner POSIX sh Linux installer & interactive wizard
 ├── crates/
-│   ├── sdk/                    # Shared manifest schema, RPC framing, capabilities & OS traits
-│   └── core/                   # Host binary skeleton (feature-flagged built-in modules)
-├── docs/
-│   ├── ARCHITECTURE.md         # Phase 0 design spec, IPC, security & budget targets
-│   └── MODULES.md              # Full Tier 1 & Tier 2 module catalog
-├── ui/                         # (Phase 1) Thin Svelte 5 + Vite shell & CSS design tokens
-└── modules/                    # (Phase 2) External downloadable module crates
+│   ├── sdk/                    # Shared manifest schema, RPC framing, helper allowlist & verification
+│   ├── core/                   # Host binary (feature-flagged built-ins, Updater, Fleet, Specs, RBAC)
+│   ├── helper/                 # Socket-activated Linux privileged daemon (allowlisted ops only)
+│   └── fh-sign/                # Ed25519 module bundle signing CLI
+├── modules/                    # 21 standalone external module crates (0 MB idle until opened)
+├── templates/
+│   └── module-template/        # Standalone starter template for building custom modules
+├── ui/                         # Thin Svelte 5 + Vite shell, SmoothChart & pre-gzip script
+├── site/                       # Zero-dep static landing page & docs generator (Cloudflare Pages)
+├── deploy/systemd/             # Hardened socket-activation unit files
+├── scripts/                    # pack-modules.{sh,ps1} & test-linux.sh
+└── docs/                       # Architecture spec, module catalog, brand kit & screenshots
 ```
 
 ---
@@ -138,11 +144,40 @@ curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.s
 ```
 
 - **Slow or stalled `curl`?** On networks with unreachable IPv6 routes, add `-4 --connect-timeout 10` (e.g., `curl -4 --connect-timeout 10 -fsSL ... | sudo sh`).
-- **Extra flags:** `--version <tag>`, `--bind <ip>`, `--port <n>`, `--file-root <path>`, `--modules <none|all|id1,id2>`, `--archive <path>`, `--prefix <dir>`, `--data-dir <dir>`, `--no-helper`, `--no-systemd`, `--no-start`, `--interactive`.
+- **Extra flags:** `--version <tag>`, `--bind <ip>`, `--port <n>`, `--file-root <path>`, `--modules <none|all|id1,id2>`, `--admin-user <name>`, `--admin-password-stdin`, `--archive <path>`, `--prefix <dir>`, `--data-dir <dir>`, `--no-helper`, `--no-systemd`, `--no-start`, `--interactive`.
+- **Create an admin account from terminal anytime:**
+  ```sh
+  sudo -u ferrohelm /usr/local/bin/ferrohelm --data-dir /var/lib/ferrohelm --create-user admin --role admin
+  ```
+- **Updates (Core & Modules):**
+  - Open **Updates** in the UI to view GitHub release notes, schedule automatic checks (`stable` / `beta`), toggle notifications, and trigger one-click verified core updates via `ferrohelm-helper` (existing config, auth, and installed modules are preserved).
+  - External modules update independently in **Updates → External Module Updates** or **Modules** (`Update All`), swapping only that module's binary & `ui.js` while keeping `<data_dir>/modules/<id>/state/` intact with zero core downtime.
 - **What it sets up:** auto-detects `x86_64`/`aarch64`, verifies `SHA256SUMS.txt`, creates an unprivileged `ferrohelm` user, installs `ferrohelm` + `ferrohelm-helper` + `fh-sign` + hardened `systemd` socket units, and probes `/api/health`.
 - **Access:** On `127.0.0.1` (default), connect via `ssh -L 9090:127.0.0.1:9090 <user>@<server-ip>`. When exposing `0.0.0.0`, put HTTPS (Ferron/Caddy/Nginx) in front and enable Secure cookies in Settings.
 
 </details>
+
+---
+
+## Build Your Own Module
+
+Clone [templates/module-template/](templates/module-template/) to create a custom external module in minutes — it includes a standalone `Cargo.toml`, `manifest.json`, JSON-RPC `src/main.rs`, XSS-safe `ui.js`, and packaging/signing instructions using `fh-sign`.
+
+---
+
+## Automated Stable Releases
+
+Every push to `main` automatically computes the next SemVer release tag (`v1.0.0` initially, then `patch` / `minor` on `feat:` / `major` on `BREAKING CHANGE:` via Conventional Commits), stamps the version into `Cargo.toml` and all module manifests, builds static `x86_64`/`aarch64` `musl` + Windows binaries, generates `SHA256SUMS.txt` and `index-<os>-<arch>.json` marketplace indexes, and publishes a stable GitHub Release (keeping the latest 10 stable releases).
+
+### Release Signing (Ed25519)
+
+Official module bundles are verified against the pinned Ed25519 public key built into `ferrohelm-core`:
+
+```text
+f7743cde5d11e1f6d28252d69da1ff25a10012b69b2fb99f269a3ec04fd49f19
+```
+
+To enable automatic signing in CI, add the matching private key hex as the GitHub repository secret **`FERROHELM_SIGNING_KEY`** (`Settings → Secrets and variables → Actions`). When present, `release.yml` signs every standalone `mod-<id>-<target>.tar.gz` with `fh-sign`, populates `"signature"` in `index-*.json`, and attaches `ferrohelm-official.pub` + `.sig` files. If the secret is absent, releases still publish with SHA-256 checksums only.
 
 ---
 
@@ -205,6 +240,11 @@ powershell -File scripts/pack-modules.ps1   # Windows (adds -SkipBuild to reuse 
   - **Modernized Home & Modules:** Hardware Identity Strip + 6 Quick Jump cards + well-known colored port badges in `OverviewView.svelte`; drag-and-drop multi-file `.tar.gz` + `.meta.json` + `.sig` + `.pub` auto-fill installer + search & category filtering (covering both Installed & Catalog) in `MarketView.svelte`.
   - **Pre-gzipped Embedded UI (`ui/scripts/compress.mjs` + `static_ui.rs`):** Level-9 `.gz` assets saved **`339.0 KiB`**, cutting Debian 13 core binary **`2.5M` → `2.3M`** with `Content-Encoding: gzip`, `Vary: Accept-Encoding`, `-gz` ETag separation, and pure-Rust `gunzip_bytes` fallback for non-gzip clients.
   - **Installable `.tar.gz` Module Packagers:** `scripts/pack-modules.sh` and `scripts/pack-modules.ps1` generate all 21 signed bundles (`.tar.gz` + `.sig` + `.meta.json` + `ferrohelm-dev.pub` + `index.json`) under gitignored `dist-modules/{linux-x86_64,windows-x86_64}/`. Verified **`51/51`** unit tests, **`169/169`** Debian 13 checks, and live browser QA (desktop + `390×844` mobile, **`0` console errors**).
+- [x] **v1.0 Stable Polish & Operational Suite:**
+  - **Built-in `Updates` & Per-Module Updates:** Release history & expandable changelogs, scheduled checker, notification banner/badge, `systemd-run` helper self-updater, and independent per-module updates (**`Update All`**) preserving `state/`.
+  - **Visual Editors Everywhere:** **`mod-web-proxy`** (Ferron KDL, Nginx, Caddy, Apache site cards w/ rollback & reload), **`mod-shares`** (Samba `testparm` CRUD & NFS exports), **`mod-firewall`** (interactive UFW rules, default policies, Fail2ban jails, **click-a-rule port → listening process inspector**), and **`mod-services`** (safe `systemd` drop-in override & local unit editor w/ `systemd-analyze verify` rollback).
+  - **Diagnostics & SBC Support:** Clickable **Process Inspector** (full `cmdline`, `systemd` unit, clickable parent/children, listening ports, memory breakdown, safety badge; zero env secret leakage), **ARM64 SBC Specs** (Orange Pi / Raspberry Pi / Rockchip CPU implementer/part lookup, big.LITTLE, Device Tree & SoC), rich **`mod-network`** (link speed, duplex, MAC, MTU, manufacturer/driver, RX/TX, upstream `resolvectl` DNS), **`mod-packages`** live progress streaming, **`mod-storage`** unmounted partition tree, Terminal launch button, CLI `--create-user`, and **`templates/module-template/`**.
+  - **Automated Stable Releases:** `.github/workflows/release.yml` automatically bumps SemVer tags on every push to `main` (`v1.0.0`+), publishes standalone `mod-*.tar.gz` + `index-*.json`, and keeps the latest 10 stable releases.
 
 ---
 

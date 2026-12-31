@@ -3,6 +3,8 @@
 Synthesized from **Cockpit** (zero-idle OS/`systemd`), **Webmin** (deep `/etc` coverage), **Netdata/Beszel** (real-time telemetry & alerts), **1Panel/CasaOS** (modern UX, files, reverse proxy, apps), **Portainer** (containers), and **Windows Admin Center** (SCM, Event Log, PowerShell).
 
 > Every module carries a `manifest.json` declaring its supported OS (`linux`, `windows`), architectures (`x86_64`, `aarch64`), and required capabilities.
+>
+> **Build your own module:** Copy the ready-to-use starter template at [`templates/module-template/`](../templates/module-template/) (includes `Cargo.toml`, `manifest.json`, `src/main.rs`, `ui.js`, and signing/packaging instructions).
 
 ---
 
@@ -30,12 +32,12 @@ Compiled as standalone static micro-binaries (`ferrohelm-mod-<id>`) + lazy-loade
 
 | ID | Platforms | Key Capabilities | Scope |
 |---|---|---|---|
-| `services` | Linux, Windows | `IpcDbus` / `SysPrivileged` | `systemd` units & timers (via `zbus`) \| Windows SCM services |
-| `storage` | Linux, Windows | `SysPrivileged`, `FsRead`, `FsWrite` | Disks, partitions, mounts/`fstab`/`autofs`, LVM/Btrfs/ZFS, SMART (`smartctl -j`), RAID \| Disk Management |
-| `network` | Linux, Windows | `SysPrivileged`, `NetOutbound` | NICs, IP/DNS/routes (`ip -j`), Wi-Fi, Wake-on-LAN |
-| `firewall` | Linux, Windows | `SysPrivileged` | `nftables` / `ufw` / `iptables` + `fail2ban` \| Windows Firewall |
+| `services` | Linux, Windows | `IpcDbus` / `SysPrivileged` | `systemd` units & timers + drop-in/unit file editor w/ `systemd-analyze verify` rollback \| Windows SCM services |
+| `storage` | Linux, Windows | `SysPrivileged`, `FsRead`, `FsWrite` | Disks, unmounted partitions (`lsblk`), mounts/`fstab`/`autofs`, LVM/Btrfs/ZFS, SMART \| Disk Management |
+| `network` | Linux, Windows | `SysPrivileged`, `NetOutbound` | NICs (link speed, duplex, MAC, MTU, manufacturer, driver, RX/TX), routes, upstream `resolvectl` DNS, Wake-on-LAN |
+| `firewall` | Linux, Windows | `SysPrivileged` | Interactive `ufw` rules, default policies, Fail2ban jails, raw `nftables`, click-rule port → process inspector \| Windows Firewall |
 | `users` | Linux, Windows | `SysPrivileged` | Local users, groups, SSH `authorized_keys`, `sudoers` \| Local Users/Groups |
-| `packages` | Linux, Windows | `PackageManage`, `SysPrivileged` | `apt` / `dnf` / `pacman` / `apk` updates \| `winget` / Windows Update |
+| `packages` | Linux, Windows | `PackageManage`, `SysPrivileged` | `apt` / `dnf` / `pacman` / `apk` updates & upgrades w/ live progress bar & streaming log \| `winget` / Windows Update |
 | `scheduler` | Linux, Windows | `SysPrivileged`, `FsWrite` | `cron` / `systemd` timers \| Windows Task Scheduler |
 | `power` | Linux, Windows | `SysPrivileged` | Reboot/shutdown, watchdog, CPU governor, `sysctl` |
 
@@ -43,10 +45,10 @@ Compiled as standalone static micro-binaries (`ferrohelm-mod-<id>`) + lazy-loade
 
 | ID | Platforms | Key Capabilities | Scope |
 |---|---|---|---|
-| `web-proxy` | Linux | `FsRead`, `FsWrite`, `SysPrivileged` | Nginx / Caddy / Apache vhosts, ACME SSL, pre-reload syntax test |
+| `web-proxy` | Linux, Windows | `FsRead`, `FsWrite`, `SysPrivileged` | Visual site/route editor + Raw tab for **Ferron** (KDL/YAML + `doctor`), Nginx, Caddy, Apache w/ rollback |
 | `containers` | Linux, Windows | `ContainerSocket` | Podman / Docker via native socket API (no bloated CLI wrappers) |
 | `vms` | Linux, Windows | `SysPrivileged` | KVM / `libvirt` \| Hyper-V |
-| `shares` | Linux, Windows | `FsRead`, `FsWrite`, `SysPrivileged` | Samba / NFS / WebDAV / FTP \| SMB shares |
+| `shares` | Linux, Windows | `FsRead`, `FsWrite`, `SysPrivileged` | Visual Samba (`smb.conf` w/ `testparm` rollback) & NFS (`/etc/exports`) CRUD + Raw tab \| SMB shares |
 | `databases` | Linux, Windows | `NetOutbound`, `FsRead` | SQLite / PostgreSQL / MySQL / Redis browser & backups |
 | `dns` | Linux | `FsRead`, `FsWrite`, `SysPrivileged` | BIND / Unbound / AdGuard / Pi-hole |
 | `mail` | Linux | `FsRead`, `FsWrite`, `SysPrivileged` | Postfix / Dovecot status, queue, basic config |

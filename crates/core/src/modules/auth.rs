@@ -79,6 +79,10 @@ struct UserRecord {
     #[serde(default)]
     disabled: bool,
     #[serde(default)]
+    os_user: Option<String>,
+    #[serde(default)]
+    os_file_rw: bool,
+    #[serde(default)]
     totp: Option<TotpConfig>,
     created_at_ms: u64,
 }
@@ -121,6 +125,8 @@ pub struct Session {
     pub user_id: String,
     pub username: String,
     pub role: Role,
+    pub os_user: Option<String>,
+    pub os_file_rw: bool,
     pub csrf_token: String,
     pub ip: String,
     pub ua_short: String,
@@ -401,6 +407,8 @@ impl AuthStore {
                         password_hash: v1.password_hash,
                         role: Role::Admin,
                         disabled: false,
+                        os_user: None,
+                        os_file_rw: false,
                         totp: None,
                         created_at_ms: unix_ms(),
                     }],
@@ -424,6 +432,8 @@ impl AuthStore {
             password_hash: hash,
             role,
             disabled: false,
+            os_user: None,
+            os_file_rw: false,
             totp: None,
             created_at_ms: unix_ms(),
         });
@@ -447,6 +457,8 @@ impl AuthStore {
                         password_hash: v1.password_hash,
                         role: Role::Admin,
                         disabled: false,
+                        os_user: None,
+                        os_file_rw: false,
                         totp: None,
                         created_at_ms: unix_ms(),
                     }],
@@ -558,6 +570,8 @@ impl AuthStore {
             user_id: user.id.clone(),
             username: user.username.clone(),
             role: user.role,
+            os_user: user.os_user.clone(),
+            os_file_rw: user.os_file_rw,
             csrf_token: Self::random_hex(16),
             ip,
             ua_short: ua.chars().take(64).collect(),
@@ -641,6 +655,8 @@ impl AuthStore {
             user_id: t.user_id.clone(),
             username: format!("{} [token:{}]", t.username, t.prefix),
             role: t.role,
+            os_user: None,
+            os_file_rw: false,
             csrf_token: String::new(),
             ip: "api".into(),
             ua_short: "bearer-token".into(),
@@ -825,6 +841,10 @@ struct CreateUserPayload {
     username: String,
     password: String,
     role: Role,
+    #[serde(default)]
+    os_user: Option<String>,
+    #[serde(default)]
+    os_file_rw: bool,
 }
 
 #[derive(Deserialize)]
@@ -832,6 +852,67 @@ struct UpdateUserPayload {
     role: Option<Role>,
     disabled: Option<bool>,
     password: Option<String>,
+    #[serde(default)]
+    os_user: Option<String>,
+    #[serde(default)]
+    os_file_rw: Option<bool>,
+}
+
+fn list_non_root_os_users() -> Vec<serde_json::Value> {
+    #[cfg(unix)]
+    {
+        let mut out = Vec::new();
+        if let Ok(raw) = std::fs::read_to_string("/etc/passwd") {
+            for line in raw.lines() {
+                if line.starts_with('#') || line.trim().is_empty() {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split(':').collect();
+                if cols.len() < 7 {
+                    continue;
+                }
+                let name = cols[0];
+                let Ok(uid) = cols[2].parse::<u32>() else { continue };
+                let Ok(gid) = cols[3].parse::<u32>() else { continue };
+                let home = cols[5];
+                if uid >= 1000
+                    && uid < 65534
+                    && gid != 0
+                    && ferrohelm_sdk::helper::validate_os_user(name).is_ok()
+                {
+                    out.push(serde_json::json!({
+                        "username": name,
+                        "uid": uid,
+                        "home": home,
+                    }));
+                }
+            }
+        }
+        out.sort_by(|a, b| a["username"].as_str().cmp(&b["username"].as_str()));
+        out
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
+fn validate_linkable_os_user(raw: &str) -> Result<Option<String>, String> {
+    let u = raw.trim();
+    if u.is_empty() {
+        return Ok(None);
+    }
+    ferrohelm_sdk::helper::validate_os_user(u).map_err(str::to_string)?;
+    #[cfg(unix)]
+    {
+        let found = list_non_root_os_users()
+            .into_iter()
+            .any(|item| item["username"].as_str() == Some(u));
+        if !found {
+            return Err(format!("user '{u}' is not a valid non-root local account (uid >= 1000)"));
+        }
+    }
+    Ok(Some(u.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -876,6 +957,8 @@ async fn status(State(state): State<AppState>, headers: HeaderMap) -> Response {
                 "user_id": s.user_id,
                 "username": s.username,
                 "role": s.role,
+                "os_user": s.os_user,
+                "os_file_rw": s.os_file_rw,
                 "totp_enabled": totp_enabled,
                 "csrf_token": s.csrf_token,
                 "created_at_ms": s.created_at_ms,
@@ -926,6 +1009,8 @@ async fn setup(
             password_hash: hash,
             role: Role::Admin,
             disabled: false,
+            os_user: None,
+            os_file_rw: false,
             totp: None,
             created_at_ms: unix_ms(),
         };
@@ -1470,6 +1555,20 @@ async fn revoke_session(
     }
 }
 
+async fn list_os_users(req: Request) -> Response {
+    let Some(sess) = req.extensions().get::<Session>().cloned() else {
+        return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    if let Err(r) = require_min_role(&sess, Role::Admin) {
+        return r;
+    }
+    Json(serde_json::json!({
+        "supported": cfg!(unix),
+        "users": list_non_root_os_users(),
+    }))
+    .into_response()
+}
+
 async fn list_users(State(state): State<AppState>, req: Request) -> Response {
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
@@ -1490,6 +1589,8 @@ async fn list_users(State(state): State<AppState>, req: Request) -> Response {
                 "username": u.username,
                 "role": u.role,
                 "disabled": u.disabled,
+                "os_user": u.os_user,
+                "os_file_rw": u.os_file_rw,
                 "totp_enabled": u.totp.as_ref().map(|t| t.enabled).unwrap_or(false),
                 "created_at_ms": u.created_at_ms,
             })
@@ -1523,6 +1624,14 @@ async fn create_user(State(state): State<AppState>, req: Request) -> Response {
     if body.password.len() < 8 {
         return json_err(StatusCode::BAD_REQUEST, "Password must be at least 8 characters");
     }
+    let os_user = match body.os_user.as_deref() {
+        Some(raw) => match validate_linkable_os_user(raw) {
+            Ok(v) => v,
+            Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+        },
+        None => None,
+    };
+    let os_file_rw = if os_user.is_some() { body.os_file_rw } else { false };
     let hash = match state.auth.hash_password(body.password).await {
         Ok(h) => h,
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -1541,6 +1650,8 @@ async fn create_user(State(state): State<AppState>, req: Request) -> Response {
             password_hash: hash,
             role: body.role,
             disabled: false,
+            os_user: os_user.clone(),
+            os_file_rw,
             totp: None,
             created_at_ms: unix_ms(),
         });
@@ -1549,7 +1660,7 @@ async fn create_user(State(state): State<AppState>, req: Request) -> Response {
         }
     }
     state.record_audit(&sess.username, "auth.user_create", format!("Created {username} ({})", body.role.as_str()));
-    Json(serde_json::json!({ "ok": true, "id": id, "username": username, "role": body.role })).into_response()
+    Json(serde_json::json!({ "ok": true, "id": id, "username": username, "role": body.role, "os_user": os_user, "os_file_rw": os_file_rw })).into_response()
 }
 
 async fn update_user(
@@ -1577,6 +1688,14 @@ async fn update_user(
     let reset_pw = body.password.is_some();
     let new_role = body.role;
     let new_disabled = body.disabled;
+    let new_os_user = match body.os_user.as_deref() {
+        Some(raw) => match validate_linkable_os_user(raw) {
+            Ok(v) => Some(v),
+            Err(msg) => return json_err(StatusCode::BAD_REQUEST, msg),
+        },
+        None => None,
+    };
+    let new_os_file_rw = body.os_file_rw;
     let new_hash = if let Some(pw) = body.password {
         if pw.len() < 8 {
             return json_err(StatusCode::BAD_REQUEST, "Password must be at least 8 characters");
@@ -1623,14 +1742,38 @@ async fn update_user(
                 u.disabled = d;
             }
         }
+        let mut revoke = new_role.is_some() || new_disabled.is_some() || new_hash.is_some();
+        if let Some(ou) = new_os_user {
+            if u.os_user != ou {
+                parts.push(format!(
+                    "os_user {} -> {}",
+                    u.os_user.as_deref().unwrap_or("none"),
+                    ou.as_deref().unwrap_or("none")
+                ));
+                u.os_user = ou;
+                if u.os_user.is_none() {
+                    u.os_file_rw = false;
+                }
+                revoke = true;
+            }
+        }
+        if let Some(rw) = new_os_file_rw {
+            let eff_rw = if u.os_user.is_some() { rw } else { false };
+            if u.os_file_rw != eff_rw {
+                parts.push(format!("file_access {}", if eff_rw { "rw" } else { "ro" }));
+                u.os_file_rw = eff_rw;
+                revoke = true;
+            }
+        }
         if let Some(h) = new_hash {
             parts.push("password reset".into());
             u.password_hash = h;
         }
         let name = u.username.clone();
-        // Always revoke existing sessions AND API tokens on role change, disable, or password reset.
-        AuthStore::revoke_user_sessions(&mut inner, &id);
-        inner.config.tokens.retain(|t| t.user_id != id);
+        if revoke {
+            AuthStore::revoke_user_sessions(&mut inner, &id);
+            inner.config.tokens.retain(|t| t.user_id != id);
+        }
         if let Err(e) = AuthStore::persist(&state.auth.path, &inner.config) {
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Persist error: {e}"));
         }
@@ -1903,6 +2046,7 @@ pub fn protected_router() -> Router<AppState> {
         .route("/auth/sessions/{id}", delete(revoke_session))
         .route("/auth/users", get(list_users).post(create_user))
         .route("/auth/users/{id}", patch(update_user).delete(delete_user))
+        .route("/auth/os-users", get(list_os_users))
         .route("/auth/tokens", get(list_tokens).post(create_token))
         .route("/auth/tokens/{id}", delete(delete_token))
         .route("/auth/audit", get(audit_log))

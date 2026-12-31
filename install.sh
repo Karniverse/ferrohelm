@@ -561,9 +561,9 @@ ExecStart=$PREFIX/ferrohelm-helper --idle-exit 120
 Restart=on-failure
 RestartSec=2s
 
-# Tightened sandbox — helper only runs allowlisted ops (apt/systemctl/nft/validators).
+# Tightened sandbox — helper allows /home access only inside non-root --user-fs-worker children.
 PrivateTmp=true
-ProtectHome=true
+ProtectHome=false
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 UMask=0077

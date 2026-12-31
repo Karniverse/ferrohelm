@@ -25,7 +25,9 @@
 
   // Users (Admin only)
   let users = $state([]);
-  let newUser = $state({ username: '', password: '', role: 'operator' });
+  let osUsers = $state([]);
+  let osUsersSupported = $state(false);
+  let newUser = $state({ username: '', password: '', role: 'operator', os_user: '', os_file_rw: false });
 
   // TOTP 2FA
   let totpSetup = $state(null);
@@ -55,6 +57,14 @@
     ];
     if (session.role === 'admin') {
       tasks.push(apiFetch('/api/auth/users').then((d) => (users = d.users || [])).catch(() => {}));
+      tasks.push(
+        apiFetch('/api/auth/os-users')
+          .then((d) => {
+            osUsersSupported = Boolean(d.supported);
+            osUsers = d.users || [];
+          })
+          .catch(() => {}),
+      );
     }
     await Promise.all(tasks);
   }
@@ -183,13 +193,40 @@
     try {
       await apiFetch('/api/auth/users', {
         method: 'POST',
-        json: { username: newUser.username.trim(), password: newUser.password, role: newUser.role },
+        json: {
+          username: newUser.username.trim(),
+          password: newUser.password,
+          role: newUser.role,
+          os_user: newUser.os_user || '',
+          os_file_rw: Boolean(newUser.os_user && newUser.os_file_rw),
+        },
       });
-      newUser = { username: '', password: '', role: 'operator' };
+      newUser = { username: '', password: '', role: 'operator', os_user: '', os_file_rw: false };
       msg = 'User created.';
       loadAll();
     } catch (ex) {
       err = ex.message;
+    }
+  }
+
+  async function updateUserOsLink(u, os_user, os_file_rw) {
+    roleBusyId = u.id;
+    err = '';
+    msg = '';
+    try {
+      await apiFetch(`/api/auth/users/${encodeURIComponent(u.id)}`, {
+        method: 'PATCH',
+        json: { os_user: os_user || '', os_file_rw: Boolean(os_user && os_file_rw) },
+      });
+      msg = os_user
+        ? `Linked "${u.username}" to OS user "${os_user}" (${os_file_rw ? 'Read + Write' : 'Read-only'}). Existing sessions revoked.`
+        : `Unlinked OS user from "${u.username}". Existing sessions revoked.`;
+      await loadAll();
+    } catch (ex) {
+      err = ex.message;
+      await loadAll();
+    } finally {
+      roleBusyId = '';
     }
   }
 
@@ -427,8 +464,25 @@
         <option value="operator">operator</option>
         <option value="admin">admin</option>
       </select>
+      {#if osUsersSupported}
+        <select class="select mono" style="max-width: 150px;" bind:value={newUser.os_user} title="Link to a non-root local Linux user (uid >= 1000; root is blocked)">
+          <option value="">No OS user</option>
+          {#each osUsers as ou (ou.username)}
+            <option value={ou.username}>{ou.username} ({ou.uid})</option>
+          {/each}
+        </select>
+        <select class="select" style="max-width: 130px;" bind:value={newUser.os_file_rw} disabled={!newUser.os_user}>
+          <option value={false}>Read-only</option>
+          <option value={true}>Read + Write</option>
+        </select>
+      {/if}
       <button class="btn primary sm" type="submit">Add User</button>
     </form>
+    {#if osUsersSupported}
+      <div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">
+        Optional OS user link lets <strong>Files</strong> browse/download/edit that regular user's home directory via <code class="mono">ferrohelm-helper</code> dropped to their UID/GID. <code class="mono">root</code> and system accounts (<code class="mono">uid &lt; 1000</code>) are always blocked.
+      </div>
+    {/if}
     {#if resetTarget}
       <form onsubmit={submitResetPassword} autocomplete="off" class="alert" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-color:var(--accent);background:var(--accent-soft);margin-bottom:10px;">
         <span style="font-size:12.5px;">Reset password for <strong class="mono">{resetTarget.username}</strong>:</span>
@@ -439,7 +493,7 @@
     {/if}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>User</th><th>Role</th><th>2FA</th><th>Status</th><th>Actions</th></tr></thead>
+        <thead><tr><th>User</th><th>Role</th>{#if osUsersSupported}<th>OS User</th><th>File Access</th>{/if}<th>2FA</th><th>Status</th><th>Actions</th></tr></thead>
         <tbody>
           {#each users as u (u.id)}
             <tr>
@@ -458,6 +512,38 @@
                   <option value="admin">admin</option>
                 </select>
               </td>
+              {#if osUsersSupported}
+                <td>
+                  <select
+                    class="select mono"
+                    style="padding: 3px 6px; font-size: 11.5px; width: 132px;"
+                    aria-label={`OS user for ${u.username}`}
+                    value={u.os_user || ''}
+                    disabled={roleBusyId === u.id}
+                    title="Non-root local user (uid >= 1000). root is blocked."
+                    onchange={(e) => updateUserOsLink(u, e.currentTarget.value, Boolean(u.os_file_rw))}
+                  >
+                    <option value="">None</option>
+                    {#each osUsers as ou (ou.username)}
+                      <option value={ou.username}>{ou.username}</option>
+                    {/each}
+                  </select>
+                </td>
+                <td>
+                  <select
+                    class="select"
+                    style="padding: 3px 6px; font-size: 11.5px; width: 120px;"
+                    aria-label={`File access for ${u.username}`}
+                    value={u.os_file_rw ? 'rw' : 'ro'}
+                    disabled={roleBusyId === u.id || !u.os_user || u.role === 'viewer'}
+                    title={!u.os_user ? 'Link an OS user first' : u.role === 'viewer' ? 'Viewer role is always read-only' : 'Controls read-only vs read+write access for linked OS user files'}
+                    onchange={(e) => updateUserOsLink(u, u.os_user || '', e.currentTarget.value === 'rw')}
+                  >
+                    <option value="ro">Read-only</option>
+                    <option value="rw">Read + Write</option>
+                  </select>
+                </td>
+              {/if}
               <td><span class={`badge ${u.totp_enabled ? 'ok' : ''}`}>{u.totp_enabled ? 'on' : 'off'}</span></td>
               <td><span class={`badge ${u.disabled ? 'err' : 'ok'}`}>{u.disabled ? 'disabled' : 'active'}</span></td>
               <td style="display: flex; gap: 5px; flex-wrap: wrap;">

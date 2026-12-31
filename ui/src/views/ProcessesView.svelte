@@ -1,7 +1,13 @@
 <script>
-  import { apiFetch, fmtBytes } from '../lib/api.js';
+  import { apiFetch, fmtBytes, fmtUptime } from '../lib/api.js';
 
-  let { intervalMs = 3000 } = $props();
+  let { intervalMs = 3000, onOpenLogs = null } = $props();
+
+  function openUnitLogs(unitName) {
+    if (!unitName) return;
+    if (onOpenLogs) onOpenLogs(unitName);
+    else window.location.hash = `#/logs?unit=${encodeURIComponent(unitName)}`;
+  }
 
   let procs = $state([]);
   let totalProcesses = $state(0);
@@ -54,6 +60,48 @@
   let loading = $state(false);
   let autoRefresh = $state(true);
   let pendingKill = $state(null); // { label, pids: number[] }
+  let selectedPid = $state(null);
+  let detail = $state(null);
+  let detailLoading = $state(false);
+  let detailErr = $state('');
+
+  async function inspectProcess(pid) {
+    if (!pid) return;
+    selectedPid = pid;
+    detailLoading = true;
+    detailErr = '';
+    try {
+      detail = await apiFetch(`/api/processes/${pid}/details`);
+    } catch (e) {
+      detail = null;
+      detailErr = e.message;
+    } finally {
+      detailLoading = false;
+    }
+  }
+
+  function closeInspector() {
+    selectedPid = null;
+    detail = null;
+    detailErr = '';
+  }
+
+  async function copyCmdline(text) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      msg = 'Copied command line to clipboard.';
+    } catch {
+      err = 'Clipboard unavailable — select the command line text manually.';
+    }
+  }
+
+  function safetyBadgeClass(level) {
+    if (level === 'critical') return 'err';
+    if (level === 'caution') return 'warn';
+    if (level === 'service') return 'accent';
+    return 'ok';
+  }
 
   const MAX_ROWS = 300;
 
@@ -223,6 +271,14 @@
     }, ms);
     return () => clearInterval(timer);
   });
+
+  $effect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape' && selectedPid !== null) closeInspector();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 </script>
 
 <div class="toolbar">
@@ -261,6 +317,7 @@
   </div>
 {/if}
 
+<div style={`display:grid;gap:12px;grid-template-columns:${selectedPid !== null ? 'minmax(0,1fr) 360px' : 'minmax(0,1fr)'};align-items:start;`} class="proc-layout">
 <div class="table-wrap" style="max-height: calc(100vh - 188px); overflow-y: auto;">
   <table style={`table-layout: fixed; width: 100%; min-width: ${nameColWidth + 580}px;`}>
     <colgroup>
@@ -307,14 +364,18 @@
         {@const isOpen = multi && expanded.has(r.key)}
         {@const allProtected = r.children.every((c) => isProtected(c.pid))}
         {@const killableCount = r.children.filter((c) => !isProtected(c.pid)).length}
-        <tr>
+        <tr
+          style={`cursor:pointer;${selectedPid === r.pid ? 'background:var(--accent-soft, rgba(224,122,63,0.12));' : ''}`}
+          onclick={() => inspectProcess(r.pid)}
+          title="Click row to inspect full command line, systemd unit, ports, and safety info"
+        >
           <td class="mono" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title={r.name}>
             {#if multi}
               <button
                 class="btn ghost sm"
                 style="padding: 1px 5px; margin-right: 4px;"
                 aria-label={`${isOpen ? 'Collapse' : 'Expand'} ${r.name}`}
-                onclick={() => toggleExpand(r.key)}
+                onclick={(e) => { e.stopPropagation(); toggleExpand(r.key); }}
               >{isOpen ? '▾' : '▸'}</button>
             {:else if grouped && !showThreads}
               <span style="display:inline-block;width:22px;"></span>
@@ -346,13 +407,16 @@
               class="btn danger sm"
               disabled={allProtected}
               title={allProtected ? 'Protected system process' : killableCount > 1 ? `Send SIGTERM to ${killableCount} processes` : 'Send SIGTERM'}
-              onclick={() => requestKill(r)}
+              onclick={(e) => { e.stopPropagation(); requestKill(r); }}
             >End task</button>
           </td>
         </tr>
         {#if isOpen}
           {#each r.children as child (child.pid)}
-            <tr style="background: var(--surface-elev);">
+            <tr
+              style={`cursor:pointer;background:${selectedPid === child.pid ? 'var(--accent-soft, rgba(224,122,63,0.12))' : 'var(--surface-elev)'};`}
+              onclick={() => inspectProcess(child.pid)}
+            >
               <td class="mono" style="padding-left: 38px; color: var(--text-muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title={child.name}>{child.name}</td>
               <td class="mono" style="color: var(--text-dim); font-size: 12px; padding-left: 14px;">{child.pid}</td>
               <td class="mono" style={`text-align: right; font-size: 12px; background: ${heatBg(child.cpu_percent, 25)};`}>
@@ -376,7 +440,7 @@
                   class="btn danger sm"
                   disabled={isProtected(child.pid)}
                   title={isProtected(child.pid) ? 'Protected system process' : 'Send SIGTERM'}
-                  onclick={() => requestKill({ name: child.name, children: [child] })}
+                  onclick={(e) => { e.stopPropagation(); requestKill({ name: child.name, children: [child] }); }}
                 >End task</button>
               </td>
             </tr>
@@ -386,6 +450,134 @@
     </tbody>
   </table>
 </div>
+
+{#if selectedPid !== null}
+  <aside class="card" style="max-height:calc(100vh - 188px);overflow-y:auto;position:sticky;top:0;padding:12px 14px;" aria-label="Process details">
+    <div class="card-head" style="margin-bottom:8px;">
+      <span class="card-label">Process Inspector · PID {selectedPid}</span>
+      <div style="display:flex;gap:4px;">
+        <button class="btn ghost sm" onclick={() => inspectProcess(selectedPid)} disabled={detailLoading} title="Refresh details">↻</button>
+        <button class="btn ghost sm" onclick={closeInspector} aria-label="Close inspector">×</button>
+      </div>
+    </div>
+    {#if detailLoading && !detail}
+      <div class="mono" style="font-size:12px;color:var(--text-muted);padding:12px 0;">Inspecting PID {selectedPid}…</div>
+    {:else if detailErr}
+      <div class="alert err">{detailErr}</div>
+    {:else if detail}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <strong class="mono" style="font-size:14.5px;word-break:break-all;">{detail.name}</strong>
+        <span class="badge mono">{detail.status}</span>
+      </div>
+
+      <div class="alert" style={`margin-bottom:10px;border-color:var(--${safetyBadgeClass(detail.safety?.level)});padding:8px 10px;`}>
+        <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">
+          <span class={`badge ${detail.safety?.level === 'safe' ? 'ok' : detail.safety?.level === 'service' ? 'accent' : detail.safety?.level === 'caution' ? 'warn' : ''}`} style={detail.safety?.level === 'critical' ? 'border-color:var(--err);color:var(--err);' : ''}>
+            {detail.safety?.label || 'Unknown'}
+          </span>
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35;">{detail.safety?.reason}</div>
+      </div>
+
+      <div style="margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <span style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">Full Command Line</span>
+          {#if detail.cmdline}
+            <button class="btn ghost sm" style="padding:1px 6px;font-size:11px;" onclick={() => copyCmdline(detail.cmdline)}>Copy</button>
+          {/if}
+        </div>
+        <pre class="mono" style="margin:0;padding:8px;background:var(--surface-elev);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:11px;white-space:pre-wrap;word-break:break-all;max-height:130px;overflow-y:auto;">{detail.cmdline || '(kernel thread or empty cmdline)'}</pre>
+      </div>
+
+      <div style="display:grid;grid-template-columns:96px minmax(0,1fr);gap:5px 8px;font-size:11.5px;margin-bottom:10px;" class="mono">
+        <span style="color:var(--text-muted);">User</span>
+        <span>{detail.user || '—'}{detail.uid !== null && detail.uid !== undefined ? ` (${detail.uid})` : ''}</span>
+        <span style="color:var(--text-muted);">Executable</span>
+        <span style="word-break:break-all;">
+          {detail.exe || '—'}
+          {#if detail.exe_deleted}<span class="badge warn" style="margin-left:4px;">deleted</span>{/if}
+        </span>
+        <span style="color:var(--text-muted);">Working Dir</span>
+        <span style="word-break:break-all;">{detail.cwd || '—'}</span>
+        <span style="color:var(--text-muted);">Unit / Cgroup</span>
+        <span style="word-break:break-all;">
+          {#if detail.systemd_unit}
+            {detail.systemd_unit}
+            <button
+              class="btn ghost sm"
+              style="padding:0 5px;font-size:11px;margin-left:4px;vertical-align:baseline;"
+              title="Open filtered journald logs"
+              onclick={() => openUnitLogs(detail.systemd_unit)}
+            >Logs ↗</button>
+          {:else}—{/if}
+        </span>
+        <span style="color:var(--text-muted);">Parent</span>
+        <span>
+          {#if detail.parent}
+            <button class="btn ghost sm" style="padding:0 5px;font-size:11.5px;" onclick={() => inspectProcess(detail.parent.pid)}>
+              {detail.parent.name} ({detail.parent.pid})
+            </button>
+          {:else}—{/if}
+        </span>
+        <span style="color:var(--text-muted);">Runtime</span>
+        <span>{detail.run_time_secs ? fmtUptime(detail.run_time_secs) : '—'}</span>
+        <span style="color:var(--text-muted);">Threads / FDs</span>
+        <span>{detail.thread_count} thr · {detail.open_fds !== null && detail.open_fds !== undefined ? `${detail.open_fds} FDs` : 'restricted'}</span>
+        <span style="color:var(--text-muted);">Memory</span>
+        <span>RSS {fmtBytes(detail.memory?.rss_bytes || 0)} · Virt {fmtBytes(detail.memory?.virtual_bytes || 0)}</span>
+        <span style="color:var(--text-muted);">Swap / Anon</span>
+        <span>{fmtBytes(detail.memory?.swap_bytes || 0)} / {fmtBytes(detail.memory?.anon_bytes || 0)}</span>
+        <span style="color:var(--text-muted);">File / Shared</span>
+        <span>{fmtBytes(detail.memory?.file_bytes || 0)} / {fmtBytes(detail.memory?.shared_bytes || 0)}</span>
+        <span style="color:var(--text-muted);">Disk I/O</span>
+        <span>R {fmtBytes(detail.io?.read_bytes || 0)} · W {fmtBytes(detail.io?.write_bytes || 0)}</span>
+      </div>
+
+      {#if detail.listening_ports?.length}
+        <div style="margin-bottom:10px;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-bottom:4px;">Listening Ports</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            {#each detail.listening_ports as pt}
+              <span class="badge accent mono">{pt.proto} :{pt.port}</span>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      {#if detail.children?.length}
+        <div style="margin-bottom:10px;">
+          <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-bottom:4px;">Child Processes ({detail.children.length})</div>
+          <div style="display:flex;flex-direction:column;gap:3px;max-height:110px;overflow-y:auto;">
+            {#each detail.children as ch (ch.pid)}
+              <button class="btn ghost sm" style="justify-content:space-between;font-size:11px;" onclick={() => inspectProcess(ch.pid)}>
+                <span class="mono">{ch.name} ({ch.pid})</span>
+                <span class="mono" style="color:var(--text-dim);">{fmtBytes(ch.memory_bytes || 0)}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border);">
+        <button
+          class="btn danger sm"
+          disabled={detail.protected}
+          onclick={() => requestKill({ name: detail.name, children: [{ pid: detail.pid }] })}
+          title="Opens confirmation banner with End task (SIGTERM) and Force kill (SIGKILL)"
+        >End / Force kill…</button>
+      </div>
+    {/if}
+  </aside>
+{/if}
+</div>
+
+<style>
+  @media (max-width: 980px) {
+    .proc-layout {
+      grid-template-columns: minmax(0, 1fr) !important;
+    }
+  }
+</style>
 <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px; display: flex; justify-content: space-between; gap: 10px;">
   <span>
     {#if rows.length > MAX_ROWS}

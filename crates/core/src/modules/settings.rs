@@ -60,7 +60,7 @@ fn default_sidebar_grouping() -> String {
     "category".into()
 }
 fn default_update_channel() -> String {
-    "beta".into()
+    "stable".into()
 }
 fn default_update_hours() -> u64 {
     24

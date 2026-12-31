@@ -18,6 +18,12 @@ use crate::modules::auth::{Role, Session, require_min_role};
 const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
 const OFFICIAL_RELEASES_PREFIX: &str =
     "https://github.com/Karniverse/ferrohelm/releases/download/";
+const OFFICIAL_LATEST_PREFIX: &str =
+    "https://github.com/Karniverse/ferrohelm/releases/latest/download/";
+
+fn is_official_release_url(url: &str) -> bool {
+    url.starts_with(OFFICIAL_RELEASES_PREFIX) || url.starts_with(OFFICIAL_LATEST_PREFIX)
+}
 
 fn default_github_registry_url() -> String {
     let os = crate::modules::runner::current_os();
@@ -30,7 +36,7 @@ fn default_github_registry_url() -> String {
         ferrohelm_sdk::Arch::X86_64 => "x86_64",
         ferrohelm_sdk::Arch::Aarch64 => "aarch64",
     };
-    format!("{OFFICIAL_RELEASES_PREFIX}beta/index-{os_s}-{arch_s}.json")
+    format!("{OFFICIAL_LATEST_PREFIX}index-{os_s}-{arch_s}.json")
 }
 
 fn validate_https_url(url: &str) -> Result<String, String> {
@@ -426,6 +432,23 @@ struct RegistryQuery {
     source: Option<String>,
 }
 
+fn parse_ver_tuple(v: &str) -> Option<(u64, u64, u64)> {
+    let base = v.trim().trim_start_matches('v').split(&['-', '+'][..]).next()?;
+    let mut it = base.split('.');
+    Some((
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    ))
+}
+
+fn is_newer_version(installed: &str, available: &str) -> bool {
+    match (parse_ver_tuple(installed), parse_ver_tuple(available)) {
+        (Some(cur), Some(avail)) => avail > cur,
+        _ => available.trim() != installed.trim(),
+    }
+}
+
 async fn fetch_registry(
     State(state): State<AppState>,
     Query(q): Query<RegistryQuery>,
@@ -437,6 +460,12 @@ async fn fetch_registry(
     } else {
         custom_url.trim().to_string()
     };
+    let installed_map: std::collections::HashMap<String, String> = state
+        .modules
+        .list_installed()
+        .into_iter()
+        .map(|m| (m.id, m.version))
+        .collect();
     let url_for_resp = reg_url.clone();
     let res = tokio::task::spawn_blocking(move || {
         let bytes = fetch_https_bytes(&reg_url, 1024 * 1024)?;
@@ -451,14 +480,35 @@ async fn fetch_registry(
         Ok(idx) => {
             let os = crate::modules::runner::current_os();
             let arch = crate::modules::runner::current_arch();
+            let mut updates_available = 0usize;
             let compatible: Vec<_> = idx
                 .modules
                 .into_iter()
                 .filter(|m| m.os == os && m.arch == arch)
+                .map(|m| {
+                    let inst_ver = installed_map.get(&m.id).cloned();
+                    let upd = inst_ver
+                        .as_deref()
+                        .map(|iv| is_newer_version(iv, &m.version))
+                        .unwrap_or(false);
+                    if upd {
+                        updates_available += 1;
+                    }
+                    let mut val = serde_json::to_value(&m).unwrap_or(serde_json::Value::Null);
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert(
+                            "installed_version".into(),
+                            inst_ver.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null),
+                        );
+                        obj.insert("update_available".into(), serde_json::Value::Bool(upd));
+                    }
+                    val
+                })
                 .collect();
             Json(serde_json::json!({
                 "schema_version": idx.schema_version,
                 "source_url": url_for_resp,
+                "updates_available": updates_available,
                 "modules": compatible,
             }))
             .into_response()
@@ -551,7 +601,7 @@ async fn install_remote(
     let res = tokio::task::spawn_blocking(move || {
         let bytes = fetch_https_bytes(&url_check, MAX_BUNDLE_BYTES)?;
         if sig_check.trim().is_empty() {
-            if !allow_unsigned || !url_check.starts_with(OFFICIAL_RELEASES_PREFIX) {
+            if !allow_unsigned || !is_official_release_url(&url_check) {
                 return Err("Ed25519 signature required (add trusted key or use official GitHub Releases opt-in)".into());
             }
             mgr.install_bundle_sha256_only(&bytes, &sha_check)
@@ -598,4 +648,30 @@ pub fn router() -> Router<AppState> {
         .route("/market/uninstall/{id}", post(uninstall_module))
         .route("/market/keys", get(get_keys).post(add_key).delete(delete_key))
         .route("/m/{id}/{*subpath}", any(proxy_module))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_module_versions() {
+        assert!(is_newer_version("0.1.0", "0.2.0"));
+        assert!(is_newer_version("v0.1.0", "0.1.1"));
+        assert!(!is_newer_version("0.2.0", "0.2.0"));
+        assert!(!is_newer_version("0.2.0", "0.1.9"));
+        assert!(is_newer_version("0.1.0", "1.0.0-rc.1"));
+    }
+
+    #[test]
+    fn builds_valid_official_registry_url() {
+        let u = default_github_registry_url();
+        assert!(u.starts_with("https://github.com/Karniverse/ferrohelm/releases/latest/download/index-"));
+        assert!(!u.contains("/download/latest/"));
+        assert!(is_official_release_url(&u));
+        assert!(is_official_release_url(
+            "https://github.com/Karniverse/ferrohelm/releases/download/v1.0.0/mod-services-linux-x86_64.tar.gz"
+        ));
+        assert!(!is_official_release_url("https://evil.example/mod.tar.gz"));
+    }
 }

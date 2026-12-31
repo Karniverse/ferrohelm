@@ -2,7 +2,19 @@
   import { onMount } from 'svelte';
   import { apiFetch, fmtBytes, fmtDateTime, fmtUptime } from '../lib/api.js';
 
-  let { session = null, onNavigate = () => {}, onOpenPalette = () => {} } = $props();
+  let { session = null, hasWebProxy = false, onNavigate = () => {}, onOpenPalette = () => {} } = $props();
+
+  function exposeViaProxy(sock) {
+    try {
+      sessionStorage.setItem(
+        'fh-expose-port',
+        JSON.stringify({ port: Number(sock.port), proc: sock.process || '' }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+    onNavigate('ext:web-proxy');
+  }
   const isAdmin = $derived((session?.role || 'viewer') === 'admin');
 
   let doctor = $state({ score: 0, checks: [], ignored_count: 0 });
@@ -342,11 +354,11 @@
   <div class="table-wrap" style="max-height: 300px; overflow-y: auto;">
     <table>
       <thead>
-        <tr><th>Proto</th><th>Bind Address</th><th>Port</th><th>PID</th><th>Process</th></tr>
+        <tr><th>Proto</th><th>Bind Address</th><th>Port</th><th>PID</th><th>Process</th>{#if hasWebProxy && isAdmin}<th style="width:92px;">Proxy</th>{/if}</tr>
       </thead>
       <tbody>
         {#if !filteredSockets.length}
-          <tr><td colspan="5" class="empty">No matching listening sockets.</td></tr>
+          <tr><td colspan={hasWebProxy && isAdmin ? 6 : 5} class="empty">No matching listening sockets.</td></tr>
         {:else}
           {#each filteredSockets as s (`${s.proto}-${s.addr}-${s.port}-${s.pid}`)}
             <tr>
@@ -360,6 +372,13 @@
               </td>
               <td class="mono" style="color: var(--text-muted);">{s.pid ?? '—'}</td>
               <td class="mono" style="font-size: 12px;">{s.process || '—'}</td>
+              {#if hasWebProxy && isAdmin}
+                <td>
+                  {#if String(s.proto || '').startsWith('tcp') && Number(s.port) > 0 && Number(s.port) !== 80 && Number(s.port) !== 443 && Number(s.port) !== 22}
+                    <button class="btn sm" onclick={() => exposeViaProxy(s)} title={`Expose port ${s.port} via Ferron / Caddy / Nginx reverse proxy`}>Proxy ↗</button>
+                  {/if}
+                </td>
+              {/if}
             </tr>
           {/each}
         {/if}

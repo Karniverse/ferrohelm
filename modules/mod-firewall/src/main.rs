@@ -401,10 +401,7 @@ fn build_status_json(
 
 #[cfg(unix)]
 fn firewall_status() -> Value {
-    let mut helper_detail = String::new();
-    let mut helper_available = false;
-
-    match call_helper(
+    let (helper_available, helper_detail) = match call_helper(
         &HelperOp::FirewallAction {
             action: FirewallOp::Status,
         },
@@ -477,17 +474,14 @@ fn firewall_status() -> Value {
                     &fail2ban_raw,
                 );
             }
-            helper_available = true;
-            helper_detail = format!("Helper FirewallAction unsupported and FirewallList failed: {msg}");
+            (
+                true,
+                format!("Helper FirewallAction unsupported and FirewallList failed: {msg}"),
+            )
         }
-        Err(HelperErr::Rpc(msg)) => {
-            helper_available = true;
-            helper_detail = format!("Helper returned error: {msg}");
-        }
-        Err(HelperErr::Unavailable(msg)) => {
-            helper_detail = msg;
-        }
-    }
+        Err(HelperErr::Rpc(msg)) => (true, format!("Helper returned error: {msg}")),
+        Err(HelperErr::Unavailable(msg)) => (false, msg),
+    };
 
     // Fallback: direct read-only inspection via local binaries.
     let fail2ban_raw = read_local_fail2ban();
@@ -831,14 +825,132 @@ fn dispatch_firewall_op(_op: FirewallOp) -> Value {
     })
 }
 
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.replace("%2F", "/").replace("%3A", ":").replace("%2C", ",").replace('+', " "));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn parse_port_spec(spec: &str, proto_hint: &str) -> (Vec<(u16, Option<u16>)>, FirewallProto) {
+    let s = spec.trim().to_ascii_lowercase();
+    let (ports_part, proto_part) = match s.split_once('/') {
+        Some((p, pr)) => (p.trim(), pr.trim()),
+        None => (s.as_str(), proto_hint),
+    };
+    let proto = match proto_part {
+        "tcp" => FirewallProto::Tcp,
+        "udp" => FirewallProto::Udp,
+        _ => FirewallProto::Any,
+    };
+    let mut ranges = Vec::new();
+    for tok in ports_part.split(',') {
+        let t = tok.trim();
+        if let Some((a, b)) = t.split_once(':') {
+            if let (Ok(sa), Ok(sb)) = (a.parse::<u16>(), b.parse::<u16>()) {
+                if sa > 0 && sb >= sa {
+                    ranges.push((sa, Some(sb)));
+                }
+            }
+        } else if let Ok(p) = t.parse::<u16>() {
+            if p > 0 {
+                ranges.push((p, None));
+            }
+        }
+    }
+    (ranges, proto)
+}
+
+#[cfg(unix)]
+fn port_info(query: &str) -> Value {
+    let raw_port = query_param(query, "port").unwrap_or_default();
+    let raw_proto = query_param(query, "proto").unwrap_or_else(|| "any".into());
+    let (ranges, proto) = parse_port_spec(&raw_port, &raw_proto);
+    if ranges.is_empty() {
+        return json!({
+            "status": 200,
+            "body": {
+                "ok": true,
+                "port": raw_port,
+                "proto": raw_proto,
+                "is_any": true,
+                "owners": [],
+                "note": "Rule targets all ports / IP-wide traffic (e.g. Fail2ban block rule) rather than a single listening port."
+            }
+        });
+    }
+    let mut owners = Vec::new();
+    let mut via_helper = false;
+    let mut last_err = String::new();
+    for (start, end) in ranges.into_iter().take(6) {
+        match call_helper(
+            &HelperOp::PortOwners {
+                port: start,
+                end_port: end,
+                proto,
+            },
+            8,
+        ) {
+            Ok(res) => {
+                via_helper = true;
+                if let Some(arr) = res.get("owners").and_then(Value::as_array) {
+                    owners.extend(arr.clone());
+                }
+            }
+            Err(e) => {
+                last_err = match e {
+                    HelperErr::Unavailable(m) | HelperErr::Rpc(m) => m,
+                };
+            }
+        }
+    }
+    json!({
+        "status": 200,
+        "body": {
+            "ok": true,
+            "port": raw_port,
+            "proto": raw_proto,
+            "is_any": false,
+            "via_helper": via_helper,
+            "owners": owners,
+            "warning": if !via_helper && !last_err.is_empty() { last_err } else { String::new() },
+        }
+    })
+}
+
+#[cfg(windows)]
+fn port_info(query: &str) -> Value {
+    let raw_port = query_param(query, "port").unwrap_or_default();
+    let raw_proto = query_param(query, "proto").unwrap_or_else(|| "any".into());
+    json!({
+        "status": 200,
+        "body": {
+            "ok": true,
+            "port": raw_port,
+            "proto": raw_proto,
+            "is_any": false,
+            "via_helper": false,
+            "owners": [],
+            "note": "Process-to-port mapping for firewall rules uses ferrohelm-helper on Linux. Check Overview -> Live Sockets on Windows."
+        }
+    })
+}
+
 fn handle_http(params: &Value) -> Value {
     let method = params.get("method").and_then(Value::as_str).unwrap_or("GET");
     let path = params.get("path").and_then(Value::as_str).unwrap_or("/");
+    let query = params.get("query").and_then(Value::as_str).unwrap_or("");
     let body = params.get("body").unwrap_or(&Value::Null);
     match (method, path) {
         ("GET", "/") | ("GET", "/status") | ("GET", "/overview") => {
             json!({ "status": 200, "body": firewall_status() })
         }
+        ("GET", "/port-info") => port_info(query),
         ("POST", "/toggle") => match parse_toggle_body(body) {
             Ok(op) => dispatch_firewall_op(op),
             Err(e) => json!({ "status": 400, "body": { "error": e } }),

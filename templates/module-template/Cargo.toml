@@ -1,0 +1,31 @@
+[package]
+name = "ferrohelm-mod-example"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
+description = "Starter template for building custom external FerroHelm modules (0 MB idle)."
+
+# Binary name MUST match `ferrohelm-mod-<id>` where `<id>` matches manifest.json "id".
+[[bin]]
+name = "ferrohelm-mod-example"
+path = "src/main.rs"
+
+[dependencies]
+# When developing inside the FerroHelm repository:
+ferrohelm-sdk = { path = "../../crates/sdk" }
+# When developing in a separate repository, replace the line above with:
+# ferrohelm-sdk = { git = "https://github.com/Karniverse/ferrohelm.git", package = "ferrohelm-sdk" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Keeps the template standalone when built inside the FerroHelm repository.
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

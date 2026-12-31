@@ -25,10 +25,10 @@
       `# System Specifications — ${s.os?.hostname || 'host'}`,
       `- **OS:** ${s.os?.pretty_name || ''} (${s.os?.arch || ''})`,
       `- **Kernel:** ${s.os?.kernel || ''}`,
-      `- **Hardware:** ${s.hardware?.vendor || ''} ${s.hardware?.product || ''}`.trim(),
+      `- **Hardware:** ${s.hardware?.vendor || ''} ${s.hardware?.product || ''}${s.hardware?.soc ? ` · SoC: ${s.hardware.soc}` : ''}`.trim(),
       `- **CPU:** ${s.cpu?.model || ''} (${s.cpu?.physical_cores || 0}C / ${s.cpu?.logical_threads || 0}T, max ${s.cpu?.max_mhz || 0} MHz)`,
       `- **Memory:** ${fmtBytes(s.memory?.total_bytes || 0)} (swap ${fmtBytes(s.memory?.swap_total_bytes || 0)})`,
-      `- **Virtualization:** ${s.os?.virtualization || 'none'}`,
+      `- **Virtualization:** ${s.os?.virtualization || 'bare-metal'}`,
       `- **FerroHelm:** v${s.security?.ferrohelm_version || '0.1.0'}`,
     ].join('\n');
   }
@@ -73,7 +73,7 @@
         </div>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <span class="badge accent mono">{specs.os?.virtualization || 'bare-metal'}</span>
+        <span class="badge accent mono">{specs.os?.virtualization && specs.os.virtualization !== 'none' ? specs.os.virtualization : 'bare-metal'}</span>
         {#if specs.os?.timezone}<span class="badge mono">{specs.os.timezone}</span>{/if}
         {#if specs.os?.uptime_secs}<span class="badge ok mono">up {fmtUptime(specs.os.uptime_secs)}</span>{/if}
       </div>
@@ -107,15 +107,23 @@
 
     <div class="card">
       <div class="card-head">
-        <span class="card-label">Hardware &amp; Firmware (DMI)</span>
-        <span class="badge mono">{specs.hardware?.bios_vendor || 'UEFI/BIOS'}</span>
+        <span class="card-label">
+          {specs.hardware?.firmware_kind === 'Device Tree' ? 'Hardware & Device Tree (SBC)' : 'Hardware & Firmware (DMI)'}
+        </span>
+        <span class="badge mono">{specs.hardware?.firmware_kind || specs.hardware?.bios_vendor || 'UEFI/BIOS'}</span>
       </div>
       <div style="display:grid;grid-template-columns:130px 1fr;gap:6px 10px;font-size:12.5px;" class="mono">
         <span style="color:var(--text-muted);">Manufacturer</span><span>{specs.hardware?.vendor || '—'}</span>
-        <span style="color:var(--text-muted);">Product</span><span>{specs.hardware?.product || '—'}</span>
-        <span style="color:var(--text-muted);">Board</span><span>{specs.hardware?.board || '—'}</span>
-        <span style="color:var(--text-muted);">BIOS Version</span><span>{specs.hardware?.bios_version || '—'}</span>
-        <span style="color:var(--text-muted);">BIOS Date</span><span>{specs.hardware?.bios_date || '—'}</span>
+        <span style="color:var(--text-muted);">{specs.hardware?.firmware_kind === 'Device Tree' ? 'Board Model' : 'Product'}</span><span>{specs.hardware?.product || specs.hardware?.board || '—'}</span>
+        {#if specs.hardware?.firmware_kind === 'Device Tree'}
+          <span style="color:var(--text-muted);">SoC / Platform</span><span>{specs.hardware?.soc || '—'}</span>
+          <span style="color:var(--text-muted);">Compatible</span>
+          <span style="font-size:11.5px;word-break:break-word;">{specs.hardware?.compatible?.length ? specs.hardware.compatible.join(', ') : '—'}</span>
+        {:else}
+          <span style="color:var(--text-muted);">Board</span><span>{specs.hardware?.board || '—'}</span>
+          <span style="color:var(--text-muted);">BIOS Version</span><span>{specs.hardware?.bios_version || '—'}</span>
+          <span style="color:var(--text-muted);">BIOS Date</span><span>{specs.hardware?.bios_date || '—'}</span>
+        {/if}
       </div>
     </div>
 

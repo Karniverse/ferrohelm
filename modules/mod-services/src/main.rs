@@ -186,9 +186,121 @@ fn control_service(name: &str, action: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
+fn query_param(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v.replace("%2F", "/").replace("%40", "@").replace('+', " "));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn helper_unit_call(op: ferrohelm_sdk::helper::HelperOp) -> Result<Value, String> {
+    let sock_path = std::env::var("FH_HELPER_SOCKET")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "ferrohelm-helper socket not configured".to_string())?;
+    let mut stream = std::os::unix::net::UnixStream::connect(&sock_path)
+        .map_err(|e| format!("ferrohelm-helper unavailable: {e}"))?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(12)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(6)));
+    let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
+    let req = RpcRequest {
+        id: 1,
+        method: "helper.op".into(),
+        params: serde_json::to_value(op).map_err(|e| e.to_string())?,
+    };
+    encode_frame(&mut stream, &req).map_err(|e| format!("helper write: {e}"))?;
+    let resp: RpcResponse = decode_frame(&mut reader).map_err(|e| format!("helper read: {e}"))?;
+    if let Some(e) = resp.error {
+        return Err(e.message);
+    }
+    Ok(resp.result.unwrap_or(Value::Null))
+}
+
+#[cfg(unix)]
+fn read_unit_file(name: &str) -> Value {
+    use ferrohelm_sdk::helper::{HelperOp, validate_editable_unit_name};
+    if let Err(e) = validate_editable_unit_name(name) {
+        return json!({ "status": 400, "body": { "error": e } });
+    }
+    if let Ok(val) = helper_unit_call(HelperOp::UnitRead { unit: name.to_string() }) {
+        return json!({ "status": 200, "body": val });
+    }
+    // Read-only fallback via systemctl show/cat
+    let fp = Command::new("systemctl")
+        .args(["show", "--property=FragmentPath", "--value", name])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let content = Command::new("systemctl")
+        .args(["cat", name])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    json!({
+        "status": 200,
+        "body": {
+            "ok": true,
+            "unit": name,
+            "fragment_path": fp,
+            "editable_direct": false,
+            "dropin_path": format!("/etc/systemd/system/{name}.d/override.conf"),
+            "content": content,
+            "dropin_content": "",
+            "read_only": true,
+        }
+    })
+}
+
+#[cfg(unix)]
+fn write_unit_file(body: &Value) -> Value {
+    use ferrohelm_sdk::helper::{HelperOp, validate_editable_unit_name};
+    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let content = match body.get("content").and_then(|v| v.as_str()) {
+        Some(c) => c,
+        None => return json!({ "status": 400, "body": { "error": "missing content" } }),
+    };
+    let as_dropin = body.get("as_dropin").and_then(|v| v.as_bool()).unwrap_or(true);
+    let restart = body.get("restart").and_then(|v| v.as_bool()).unwrap_or(false);
+    if let Err(e) = validate_editable_unit_name(name) {
+        return json!({ "status": 400, "body": { "error": e } });
+    }
+    match helper_unit_call(HelperOp::UnitWrite {
+        unit: name.to_string(),
+        content: content.to_string(),
+        as_dropin,
+    }) {
+        Ok(mut res) => {
+            if restart {
+                if let Err(re) = control_service(name, "restart") {
+                    if let Some(obj) = res.as_object_mut() {
+                        obj.insert("restart_error".into(), json!(re));
+                    }
+                } else if let Some(obj) = res.as_object_mut() {
+                    obj.insert("restarted".into(), json!(true));
+                }
+            }
+            json!({ "status": 200, "body": res })
+        }
+        Err(e) if e.contains("unavailable") || e.contains("not configured") => {
+            json!({ "status": 503, "body": { "error": e } })
+        }
+        Err(e) => json!({ "status": 400, "body": { "error": e } }),
+    }
+}
+
 fn handle_http(params: &Value) -> Value {
     let method = params.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
     let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+    let _query = params.get("query").and_then(|v| v.as_str()).unwrap_or("");
     let body = params.get("body").unwrap_or(&Value::Null);
 
     match (method, path) {
@@ -213,6 +325,18 @@ fn handle_http(params: &Value) -> Value {
                 Err(e) => json!({ "status": 500, "body": { "error": e } }),
             }
         }
+        #[cfg(unix)]
+        ("GET", "/unit") => {
+            let name = query_param(_query, "name").unwrap_or_default();
+            read_unit_file(&name)
+        }
+        #[cfg(unix)]
+        ("POST", "/unit") => write_unit_file(body),
+        #[cfg(not(unix))]
+        ("GET", "/unit") | ("POST", "/unit") => json!({
+            "status": 501,
+            "body": { "error": "Service unit editing is Linux/systemd only." }
+        }),
         _ => json!({ "status": 404, "body": { "error": "route not found" } }),
     }
 }

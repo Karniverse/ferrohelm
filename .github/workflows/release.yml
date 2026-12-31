@@ -3,13 +3,18 @@ name: Release
 on:
   push:
     branches: [main]
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag override (blank = rolling beta prerelease)'
+        description: 'Release tag override (blank = auto-bump stable vX.Y.Z)'
         required: false
         type: string
+      bump:
+        description: 'Auto-bump level when tag is blank'
+        required: false
+        type: choice
+        default: auto
+        options: [auto, patch, minor, major]
 
 permissions:
   contents: write
@@ -20,7 +25,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Rolling `beta` is always updated in place (count = 1).
   KEEP_STABLE_RELEASES: '10'
   KEEP_PRERELEASES: '5'
 
@@ -30,25 +34,55 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.info.outputs.tag }}
+      version: ${{ steps.info.outputs.version }}
       name: ${{ steps.info.outputs.name }}
       prerelease: ${{ steps.info.outputs.prerelease }}
       make_latest: ${{ steps.info.outputs.make_latest }}
-      is_rolling: ${{ steps.info.outputs.is_rolling }}
+      create_tag: ${{ steps.info.outputs.create_tag }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - id: info
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
+          INPUT_BUMP: ${{ inputs.bump }}
         run: |
+          CREATE_TAG="false"
           if [[ -n "$INPUT_TAG" ]]; then
             TAG="$INPUT_TAG"
-            IS_ROLLING="false"
-          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            TAG="${{ github.ref_name }}"
-            IS_ROLLING="false"
+            VERSION="${TAG#v}"
+            CREATE_TAG="true"
           else
-            TAG="beta"
-            IS_ROLLING="true"
+            # Auto-bump stable SemVer from the highest existing vX.Y.Z tag (starts at v1.0.0).
+            LAST_TAG="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+            if [[ -z "$LAST_TAG" ]]; then
+              VERSION="1.0.0"
+            else
+              BASE="${LAST_TAG#v}"
+              IFS='.' read -r MAJ MIN PAT <<< "$BASE"
+              LEVEL="${INPUT_BUMP:-auto}"
+              if [[ "$LEVEL" == "auto" ]]; then
+                LOG="$(git log "${LAST_TAG}..HEAD" --pretty='%s%n%b')"
+                if printf '%s' "$LOG" | grep -qE 'BREAKING CHANGE|^[a-z]+(\([^)]+\))?!:'; then
+                  LEVEL="major"
+                elif printf '%s' "$LOG" | grep -qE '^feat(\([^)]+\))?:'; then
+                  LEVEL="minor"
+                else
+                  LEVEL="patch"
+                fi
+              fi
+              case "$LEVEL" in
+                major) MAJ=$((MAJ + 1)); MIN=0; PAT=0 ;;
+                minor) MIN=$((MIN + 1)); PAT=0 ;;
+                *)     PAT=$((PAT + 1)) ;;
+              esac
+              VERSION="${MAJ}.${MIN}.${PAT}"
+            fi
+            TAG="v${VERSION}"
+            CREATE_TAG="true"
           fi
 
           if [[ "$TAG" == "beta" || "$TAG" == *-alpha* || "$TAG" == *-beta* || "$TAG" == *-rc* ]]; then
@@ -59,19 +93,16 @@ jobs:
             MAKE_LATEST="true"
           fi
 
-          if [[ "$IS_ROLLING" == "true" ]]; then
-            NAME="FerroHelm Beta (rolling main)"
-          else
-            NAME="FerroHelm $TAG"
-          fi
-
+          NAME="FerroHelm $TAG"
           {
             echo "tag=$TAG"
+            echo "version=$VERSION"
             echo "name=$NAME"
             echo "prerelease=$PRERELEASE"
             echo "make_latest=$MAKE_LATEST"
-            echo "is_rolling=$IS_ROLLING"
+            echo "create_tag=$CREATE_TAG"
           } >> "$GITHUB_OUTPUT"
+          echo "Resolved release: $TAG (version=$VERSION, prerelease=$PRERELEASE)"
 
   ui:
     name: Build Svelte 5 UI
@@ -133,6 +164,36 @@ jobs:
       - name: Install cargo-zigbuild
         if: matrix.use_zig
         uses: taiki-e/install-action@cargo-zigbuild
+      - name: Stamp release version into Cargo.toml & module manifests
+        env:
+          VER: ${{ needs.meta.outputs.version }}
+        shell: bash
+        run: |
+          PYBIN="$(command -v python3 || command -v python)"
+          "$PYBIN" - <<'PY'
+          import json, os, re
+          from pathlib import Path
+
+          ver = os.environ["VER"]
+          if re.match(r"^\d+\.\d+\.\d+", ver):
+              cargo = Path("Cargo.toml")
+              text = cargo.read_text(encoding="utf-8")
+              updated, count = re.subn(
+                  r'(\[workspace\.package\][^\[]*?version\s*=\s*")[^"]+(")',
+                  rf'\g<1>{ver}\g<2>',
+                  text,
+                  count=1,
+                  flags=re.S,
+              )
+              if count != 1:
+                  raise SystemExit("Failed to stamp version in Cargo.toml")
+              cargo.write_text(updated, encoding="utf-8")
+              for mf_path in sorted(Path("modules").glob("mod-*/manifest.json")):
+                  data = json.loads(mf_path.read_text(encoding="utf-8"))
+                  data["version"] = ver
+                  mf_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+              print(f"Stamped version {ver} into Cargo.toml and module manifests")
+          PY
       - name: Build static Linux musl binaries
         if: matrix.use_zig
         run: cargo zigbuild --release --workspace --target ${{ matrix.target }}
@@ -203,23 +264,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        if: needs.meta.outputs.is_rolling == 'true'
-      - name: Move rolling beta tag to latest main commit
-        if: needs.meta.outputs.is_rolling == 'true'
+        if: needs.meta.outputs.create_tag == 'true'
+      - name: Create and push version tag
+        if: needs.meta.outputs.create_tag == 'true'
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -fa beta "$GITHUB_SHA" -m "Rolling beta build from $GITHUB_SHA"
-          git push -f origin beta
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag -a "$TAG" "$GITHUB_SHA" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS.txt, GitHub Marketplace index-*.json & beta notes
+      - name: Generate SHA256SUMS.txt, sign modules (if secret set) & build index-*.json
         env:
           TAG: ${{ needs.meta.outputs.tag }}
           REPO: ${{ github.repository }}
-          IS_ROLLING: ${{ needs.meta.outputs.is_rolling }}
+          FERROHELM_SIGNING_KEY: ${{ secrets.FERROHELM_SIGNING_KEY }}
         run: |
           cd artifacts
           # download-artifact with merge-multiple preserves release/standalone/; flatten so URLs & glob match root.
@@ -227,13 +292,23 @@ jobs:
             mv standalone/*.tar.gz .
             rmdir standalone || true
           fi
+          if [[ -n "${FERROHELM_SIGNING_KEY:-}" ]]; then
+            MAIN_TAR="ferrohelm-${TAG}-x86_64-unknown-linux-musl.tar.gz"
+            tar -xzOf "$MAIN_TAR" "ferrohelm-${TAG}-x86_64-unknown-linux-musl/fh-sign" > /tmp/fh-sign
+            chmod 0755 /tmp/fh-sign
+            /tmp/fh-sign pubkey --key-env FERROHELM_SIGNING_KEY > ferrohelm-official.pub
+            echo "Signing enabled (official pubkey: $(cat ferrohelm-official.pub))"
+          else
+            echo "::notice::FERROHELM_SIGNING_KEY secret is not set; publishing SHA-256-only index-*.json"
+          fi
           sha256sum *.tar.gz *.zip > SHA256SUMS.txt
           python3 - <<'PY'
-          import hashlib, json, os, sys, tarfile
+          import hashlib, json, os, subprocess, sys, tarfile
           from pathlib import Path
 
           tag = os.environ["TAG"]
           repo = os.environ["REPO"]
+          signing = bool(os.environ.get("FERROHELM_SIGNING_KEY", "").strip())
           base = f"https://github.com/{repo}/releases/download/{tag}"
 
           targets = [
@@ -246,6 +321,13 @@ jobs:
               for f in sorted(Path(".").glob(f"mod-*-{target}.tar.gz")):
                   data = f.read_bytes()
                   sha = hashlib.sha256(data).hexdigest()
+                  sig = ""
+                  if signing:
+                      out = subprocess.check_output(
+                          ["/tmp/fh-sign", "sign", "--file", str(f), "--key-env", "FERROHELM_SIGNING_KEY"],
+                          text=True,
+                      )
+                      sig = json.loads(out)["signature"]
                   with tarfile.open(f, "r:gz") as tf:
                       mf_raw = tf.extractfile("manifest.json").read()
                       mf = json.loads(mf_raw)
@@ -258,7 +340,7 @@ jobs:
                       "arch": arch_name,
                       "url": f"{base}/{f.name}",
                       "sha256": sha,
-                      "signature": "",
+                      "signature": sig,
                       "capabilities": mf.get("capabilities", []),
                       "idle_timeout_secs": mf.get("idle_timeout_secs"),
                   })
@@ -266,40 +348,11 @@ jobs:
                   sys.exit(f"ERROR: no standalone module bundles found for {target}")
               idx_path = Path(f"index-{os_name}-{arch_name}.json")
               idx_path.write_text(json.dumps({"schema_version": 1, "modules": entries}, indent=2), encoding="utf-8")
-              print(f"Wrote {idx_path} ({len(entries)} modules)")
+              mode = "signed" if signing else "sha256-only"
+              print(f"Wrote {idx_path} ({len(entries)} modules, {mode})")
           PY
-          if [[ "$IS_ROLLING" == "true" ]]; then
-            SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
-            SHORT_SHA="$SHORT_SHA" FULL_SHA="$GITHUB_SHA" python3 - <<'PY'
-          import os
-          short_sha = os.environ["SHORT_SHA"]
-          full_sha = os.environ["FULL_SHA"]
-          notes = (
-              f"Rolling prerelease built automatically from `main` commit `{short_sha}` ({full_sha}).\n\n"
-              "- **Linux archives** (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`): `ferrohelm`, `ferrohelm-helper`, `fh-sign`, `deploy/systemd/`, and all 21 `modules/mod-*`.\n"
-              "- **Windows archive** (`x86_64-pc-windows-msvc`): `ferrohelm.exe`, `fh-sign.exe`, and all 21 `modules/mod-*`.\n"
-              "- **Standalone module bundles:** `mod-<id>-<target>.tar.gz` + `index-<os>-<arch>.json` for direct GitHub Releases marketplace browsing or manual upload.\n\n"
-              "Verify checksums against `SHA256SUMS.txt`.\n"
-          )
-          open("../release-notes.md", "w", encoding="utf-8").write(notes)
-          PY
-          fi
-      - name: Publish rolling beta prerelease
-        if: needs.meta.outputs.is_rolling == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.meta.outputs.tag }}
-          name: ${{ needs.meta.outputs.name }}
-          prerelease: true
-          make_latest: "false"
-          body_path: release-notes.md
-          files: |
-            artifacts/*.tar.gz
-            artifacts/*.zip
-            artifacts/index-*.json
-            artifacts/SHA256SUMS.txt
-      - name: Publish tagged release
-        if: needs.meta.outputs.is_rolling != 'true'
+          rm -f /tmp/fh-sign
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.meta.outputs.tag }}
@@ -307,9 +360,12 @@ jobs:
           prerelease: ${{ needs.meta.outputs.prerelease == 'true' }}
           make_latest: ${{ needs.meta.outputs.make_latest }}
           generate_release_notes: true
+          fail_on_unmatched_files: false
           files: |
             artifacts/*.tar.gz
             artifacts/*.zip
+            artifacts/*.sig
+            artifacts/ferrohelm-official.pub
             artifacts/index-*.json
             artifacts/SHA256SUMS.txt
       - name: Prune old releases (keep git tags)

@@ -591,11 +591,246 @@ async fn support_bundle(
     }
 }
 
+#[cfg(any(unix, test))]
+fn arm_implementer_name(hex_id: &str) -> &'static str {
+    match hex_id.trim().to_ascii_lowercase().as_str() {
+        "0x41" => "ARM",
+        "0x42" => "Broadcom",
+        "0x43" => "Cavium",
+        "0x44" => "DEC",
+        "0x46" => "Fujitsu",
+        "0x48" => "HiSilicon",
+        "0x49" => "Infineon",
+        "0x4e" => "NVIDIA",
+        "0x50" => "APM",
+        "0x51" => "Qualcomm",
+        "0x53" => "Samsung",
+        "0x56" => "Marvell",
+        "0x61" => "Apple",
+        "0x69" => "Intel",
+        "0xc0" => "Ampere",
+        _ => "",
+    }
+}
+
+#[cfg(any(unix, test))]
+fn arm_part_name(implementer: &str, part: &str) -> &'static str {
+    let imp = implementer.trim().to_ascii_lowercase();
+    let p = part.trim().to_ascii_lowercase();
+    match (imp.as_str(), p.as_str()) {
+        ("0x41", "0xc05") => "Cortex-A5",
+        ("0x41", "0xc07") => "Cortex-A7",
+        ("0x41", "0xc08") => "Cortex-A8",
+        ("0x41", "0xc09") => "Cortex-A9",
+        ("0x41", "0xc0f") => "Cortex-A15",
+        ("0x41", "0xc0e") => "Cortex-A17",
+        ("0x41", "0xd03") => "Cortex-A53",
+        ("0x41", "0xd04") => "Cortex-A35",
+        ("0x41", "0xd05") => "Cortex-A55",
+        ("0x41", "0xd07") => "Cortex-A57",
+        ("0x41", "0xd08") => "Cortex-A72",
+        ("0x41", "0xd09") => "Cortex-A73",
+        ("0x41", "0xd0a") => "Cortex-A75",
+        ("0x41", "0xd0b") => "Cortex-A76",
+        ("0x41", "0xd0c") => "Neoverse-N1",
+        ("0x41", "0xd0d") => "Cortex-A77",
+        ("0x41", "0xd40") => "Neoverse-V1",
+        ("0x41", "0xd41") => "Cortex-A78",
+        ("0x41", "0xd44") => "Cortex-X1",
+        ("0x41", "0xd46") => "Cortex-A510",
+        ("0x41", "0xd47") => "Cortex-A710",
+        ("0x41", "0xd48") => "Cortex-X2",
+        ("0x41", "0xd49") => "Neoverse-N2",
+        ("0x41", "0xd4b") => "Cortex-A78C",
+        ("0x41", "0xd4d") => "Cortex-A715",
+        ("0x41", "0xd4e") => "Cortex-X3",
+        ("0x41", "0xd80") => "Cortex-A520",
+        ("0x41", "0xd81") => "Cortex-A720",
+        ("0x41", "0xd82") => "Cortex-X4",
+        ("0x42", "0x516") => "ThunderX2",
+        ("0x43", "0x0a1") => "ThunderX",
+        ("0x43", "0x0af") => "ThunderX2",
+        ("0x51", "0x800") => "Kryo 260 Gold",
+        ("0x51", "0x801") => "Kryo 260 Silver",
+        ("0xc0", "0xac3") => "AmpereOne",
+        _ => "",
+    }
+}
+
+#[cfg(any(unix, test))]
+fn parse_arm_cpuinfo(raw: &str) -> (String, String) {
+    let mut vendors: Vec<&str> = Vec::new();
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur_imp = String::new();
+    let flush = |imp: &str, part: &str, vendors: &mut Vec<&str>, parts: &mut Vec<String>| {
+        if imp.is_empty() && part.is_empty() {
+            return;
+        }
+        let v = arm_implementer_name(imp);
+        if !v.is_empty() && !vendors.contains(&v) {
+            vendors.push(v);
+        }
+        let p = arm_part_name(imp, part);
+        let label = if !p.is_empty() {
+            if !v.is_empty() { format!("{v} {p}") } else { p.to_string() }
+        } else if !part.is_empty() {
+            format!("{} part {part}", if v.is_empty() { "ARM" } else { v })
+        } else {
+            String::new()
+        };
+        if !label.is_empty() && !parts.contains(&label) {
+            parts.push(label);
+        }
+    };
+    let mut cur_part = String::new();
+    for line in raw.lines() {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "CPU implementer" => {
+                if !cur_imp.is_empty() && !cur_part.is_empty() {
+                    flush(&cur_imp, &cur_part, &mut vendors, &mut parts);
+                    cur_part.clear();
+                }
+                cur_imp = val.to_string();
+            }
+            "CPU part" => {
+                cur_part = val.to_string();
+                flush(&cur_imp, &cur_part, &mut vendors, &mut parts);
+                cur_part.clear();
+            }
+            _ => {}
+        }
+    }
+    flush(&cur_imp, &cur_part, &mut vendors, &mut parts);
+    (parts.join(" + "), vendors.join(" / "))
+}
+
+#[cfg(any(unix, test))]
+fn dt_vendor_pretty(token: &str) -> &'static str {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "xunlong" => "Xunlong (Orange Pi)",
+        "raspberrypi" => "Raspberry Pi",
+        "radxa" => "Radxa",
+        "friendlyarm" | "friendlyelec" => "FriendlyELEC",
+        "pine64" => "PINE64",
+        "hardkernel" => "Hardkernel (ODROID)",
+        "sinovoip" => "Banana Pi (SinoVoip)",
+        "librecomputer" => "Libre Computer",
+        "khadas" => "Khadas",
+        "beagle" | "beagleboard" => "BeagleBoard",
+        "allwinner" => "Allwinner",
+        "rockchip" => "Rockchip",
+        "amlogic" => "Amlogic",
+        "brcm" | "broadcom" => "Broadcom",
+        "ti" => "Texas Instruments",
+        "nxp" | "fsl" => "NXP",
+        "mediatek" => "MediaTek",
+        "qcom" => "Qualcomm",
+        "nvidia" => "NVIDIA",
+        _ => "",
+    }
+}
+
+#[cfg(any(unix, test))]
+fn parse_dt_compatible(compat_items: &[String]) -> (String, String) {
+    let mut board_vendor = String::new();
+    let mut soc = String::new();
+    for item in compat_items {
+        let Some((v_raw, chip_raw)) = item.split_once(',') else {
+            continue;
+        };
+        let v_lower = v_raw.trim().to_ascii_lowercase();
+        if board_vendor.is_empty() {
+            let pretty = dt_vendor_pretty(&v_lower);
+            if !pretty.is_empty() {
+                board_vendor = pretty.to_string();
+            }
+        }
+        // Prefer SoC entries (allwinner/rockchip/amlogic/brcm/etc.) for the platform label.
+        if matches!(
+            v_lower.as_str(),
+            "allwinner" | "rockchip" | "amlogic" | "brcm" | "broadcom" | "ti" | "nxp" | "mediatek" | "qcom" | "nvidia"
+        ) && soc.is_empty()
+        {
+            let v_pretty = dt_vendor_pretty(&v_lower);
+            soc = if v_pretty.is_empty() {
+                item.clone()
+            } else {
+                format!("{v_pretty} {}", chip_raw.trim().to_ascii_uppercase())
+            };
+        }
+    }
+    (board_vendor, soc)
+}
+
 #[cfg(unix)]
 fn read_trimmed(path: &str) -> String {
     std::fs::read_to_string(path)
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string())
         .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn read_nul_list(path: &str) -> Vec<String> {
+    std::fs::read(path)
+        .ok()
+        .map(|bytes| {
+            bytes
+                .split(|&b| b == 0)
+                .filter(|seg| !seg.is_empty())
+                .map(|seg| String::from_utf8_lossy(seg).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(unix)]
+fn read_arm_cache_summary() -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/devices/system/cpu/cpu0/cache") else {
+        return String::new();
+    };
+    let mut idxs: Vec<_> = rd
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("index"))
+        .collect();
+    idxs.sort_by_key(|e| e.file_name());
+    for ent in idxs {
+        let p = ent.path();
+        let level = std::fs::read_to_string(p.join("level")).unwrap_or_default();
+        let ctype = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+        let size = std::fs::read_to_string(p.join("size")).unwrap_or_default();
+        let lv = level.trim();
+        let sz = size.trim();
+        if lv.is_empty() || sz.is_empty() {
+            continue;
+        }
+        let tag = match ctype.trim() {
+            "Data" => format!("L{lv}d"),
+            "Instruction" => format!("L{lv}i"),
+            _ => format!("L{lv}"),
+        };
+        parts.push(format!("{tag} {sz}"));
+    }
+    parts.join(", ")
+}
+
+#[cfg(unix)]
+fn read_cpufreq_mhz(file: &str) -> f64 {
+    let mut max_khz = 0.0f64;
+    for cpu in 0..16 {
+        let path = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/{file}");
+        let v = read_trimmed(&path).parse::<f64>().unwrap_or(0.0);
+        if v > max_khz {
+            max_khz = v;
+        }
+    }
+    max_khz / 1000.0
 }
 
 #[cfg(unix)]
@@ -631,10 +866,10 @@ fn collect_specs() -> Value {
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "none".into());
+        .filter(|s| !s.is_empty() && s != "none")
+        .unwrap_or_else(|| "bare-metal".into());
 
-    // CPU & cache info from /proc/cpuinfo
+    // CPU & cache info from /proc/cpuinfo (plus ARM64 implementer/part fallback for SBCs)
     let mut cpu_model = String::new();
     let mut cpu_vendor = String::new();
     let mut cpu_threads = 0u32;
@@ -642,9 +877,10 @@ fn collect_specs() -> Value {
     let mut cache_size = String::new();
     let mut flags_all = String::new();
     let mut phys_cores = std::collections::HashSet::<String>::new();
-    if let Ok(raw) = std::fs::read_to_string("/proc/cpuinfo") {
+    let cpuinfo_raw = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    if !cpuinfo_raw.is_empty() {
         let mut cur_phys = "0".to_string();
-        for line in raw.lines() {
+        for line in cpuinfo_raw.lines() {
             let Some((k, v)) = line.split_once(':') else {
                 continue;
             };
@@ -652,7 +888,7 @@ fn collect_specs() -> Value {
             let val = v.trim();
             match key {
                 "processor" => cpu_threads += 1,
-                "model name" | "Hardware" if cpu_model.is_empty() => cpu_model = val.to_string(),
+                "model name" | "Hardware" | "Model" if cpu_model.is_empty() => cpu_model = val.to_string(),
                 "vendor_id" if cpu_vendor.is_empty() => cpu_vendor = val.to_string(),
                 "cache size" if cache_size.is_empty() => cache_size = val.to_string(),
                 "cpu MHz" => {
@@ -671,23 +907,92 @@ fn collect_specs() -> Value {
             }
         }
     }
-    let want_flags = ["aes", "avx", "avx2", "avx512f", "vmx", "svm", "sse4_2", "sha_ni", "neon", "asimd", "pmull"];
+    if cpu_model.is_empty() || cpu_vendor.is_empty() {
+        let (arm_model, arm_vendor) = parse_arm_cpuinfo(&cpuinfo_raw);
+        if cpu_model.is_empty() {
+            cpu_model = arm_model;
+        }
+        if cpu_vendor.is_empty() {
+            cpu_vendor = arm_vendor;
+        }
+    }
+    if cache_size.is_empty() {
+        cache_size = read_arm_cache_summary();
+    }
+    let want_flags = ["aes", "avx", "avx2", "avx512f", "vmx", "svm", "sse4_2", "sha_ni", "neon", "asimd", "pmull", "sha1", "sha2", "crc32"];
     let flags: Vec<&str> = flags_all
         .split_whitespace()
         .filter(|f| want_flags.contains(f))
         .collect();
     let governor = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
-    let max_freq_khz = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
-        .parse::<f64>()
-        .unwrap_or(0.0);
+    let max_freq_mhz = read_cpufreq_mhz("cpuinfo_max_freq");
+    if cpu_mhz <= 0.0 {
+        let cur = read_cpufreq_mhz("scaling_cur_freq");
+        cpu_mhz = if cur > 0.0 { cur } else { read_cpufreq_mhz("cpuinfo_cur_freq") };
+    }
 
-    // Hardware / DMI (world-readable on most laptops/servers)
-    let vendor = read_trimmed("/sys/devices/virtual/dmi/id/sys_vendor");
-    let product = read_trimmed("/sys/devices/virtual/dmi/id/product_name");
-    let board = read_trimmed("/sys/devices/virtual/dmi/id/board_name");
-    let bios_vendor = read_trimmed("/sys/devices/virtual/dmi/id/bios_vendor");
+    // Hardware / DMI (x86 laptops/servers) with Device Tree fallback (ARM/RISC-V SBCs)
+    let mut vendor = read_trimmed("/sys/devices/virtual/dmi/id/sys_vendor");
+    let mut product = read_trimmed("/sys/devices/virtual/dmi/id/product_name");
+    let mut board = read_trimmed("/sys/devices/virtual/dmi/id/board_name");
+    let mut bios_vendor = read_trimmed("/sys/devices/virtual/dmi/id/bios_vendor");
     let bios_version = read_trimmed("/sys/devices/virtual/dmi/id/bios_version");
     let bios_date = read_trimmed("/sys/devices/virtual/dmi/id/bios_date");
+    let is_dmi_empty = vendor.is_empty() && product.is_empty() && board.is_empty();
+    let (dt_compatible, soc_name, firmware_kind) = if is_dmi_empty {
+        let mut model = read_trimmed("/proc/device-tree/model");
+        if model.is_empty() {
+            model = read_trimmed("/sys/firmware/devicetree/base/model");
+        }
+        let mut compat = read_nul_list("/proc/device-tree/compatible");
+        if compat.is_empty() {
+            compat = read_nul_list("/sys/firmware/devicetree/base/compatible");
+        }
+        let (dt_vendor, dt_soc) = parse_dt_compatible(&compat);
+        let soc_family = read_trimmed("/sys/devices/soc0/family");
+        let soc_machine = read_trimmed("/sys/devices/soc0/machine");
+        let soc_rev = read_trimmed("/sys/devices/soc0/revision");
+        let mut soc = if !soc_machine.is_empty() {
+            if !soc_family.is_empty() && soc_family != soc_machine {
+                format!("{soc_family} {soc_machine}")
+            } else {
+                soc_machine
+            }
+        } else if !dt_soc.is_empty() {
+            dt_soc
+        } else {
+            soc_family
+        };
+        if !soc_rev.is_empty() && !soc.is_empty() {
+            soc = format!("{soc} (rev {soc_rev})");
+        }
+        let fk = if !model.is_empty() || !compat.is_empty() || !soc.is_empty() {
+            if vendor.is_empty() {
+                vendor = dt_vendor;
+            }
+            if product.is_empty() {
+                product = model.clone();
+            }
+            if board.is_empty() {
+                board = model.clone();
+            }
+            if bios_vendor.is_empty() {
+                bios_vendor = "Device Tree".to_string();
+            }
+            "Device Tree".to_string()
+        } else {
+            "UEFI/BIOS".to_string()
+        };
+        // On SBCs where SoC name is known and CPU model is generic (e.g. ARM Cortex-A53), append SoC.
+        if !soc.is_empty() && !cpu_model.is_empty() && !cpu_model.contains(&soc) {
+            cpu_model = format!("{cpu_model} ({soc})");
+        } else if cpu_model.is_empty() && !soc.is_empty() {
+            cpu_model = soc.clone();
+        }
+        (compat, soc, fk)
+    } else {
+        (Vec::new(), String::new(), "UEFI/BIOS".to_string())
+    };
 
     // Memory & Swap
     let mut mem_total_kb = 0u64;
@@ -818,6 +1123,9 @@ fn collect_specs() -> Value {
             "vendor": vendor,
             "product": product,
             "board": board,
+            "soc": soc_name,
+            "compatible": dt_compatible,
+            "firmware_kind": firmware_kind,
             "bios_vendor": bios_vendor,
             "bios_version": bios_version,
             "bios_date": bios_date,
@@ -828,7 +1136,7 @@ fn collect_specs() -> Value {
             "physical_cores": if phys_cores.is_empty() { cpu_threads } else { phys_cores.len() as u32 },
             "logical_threads": cpu_threads,
             "current_mhz": cpu_mhz.round(),
-            "max_mhz": (max_freq_khz / 1000.0).round(),
+            "max_mhz": max_freq_mhz.round(),
             "cache": cache_size,
             "governor": governor,
             "flags": flags,
@@ -993,4 +1301,46 @@ pub fn router() -> Router<AppState> {
         r = r.route("/system/support-bundle", get(support_bundle));
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_orange_pi_and_big_little_arm_cpuinfo() {
+        let opi = "\
+processor\t: 0
+Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32
+CPU implementer\t: 0x41
+CPU architecture: 8
+CPU variant\t: 0x0
+CPU part\t: 0xd03
+CPU revision\t: 4
+";
+        let (model, vendor) = parse_arm_cpuinfo(opi);
+        assert_eq!(model, "ARM Cortex-A53");
+        assert_eq!(vendor, "ARM");
+
+        let rk = "\
+CPU implementer\t: 0x41
+CPU part\t: 0xd05
+CPU implementer\t: 0x41
+CPU part\t: 0xd0b
+";
+        let (m2, v2) = parse_arm_cpuinfo(rk);
+        assert_eq!(m2, "ARM Cortex-A55 + ARM Cortex-A76");
+        assert_eq!(v2, "ARM");
+    }
+
+    #[test]
+    fn parses_device_tree_compatible_for_sbcs() {
+        let compat = vec![
+            "xunlong,orangepi-zero2w".to_string(),
+            "allwinner,sun50i-h618".to_string(),
+        ];
+        let (vendor, soc) = parse_dt_compatible(&compat);
+        assert_eq!(vendor, "Xunlong (Orange Pi)");
+        assert_eq!(soc, "Allwinner SUN50I-H618");
+    }
 }

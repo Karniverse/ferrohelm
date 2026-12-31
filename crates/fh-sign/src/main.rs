@@ -127,6 +127,50 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn load_signing_key(args: &[String]) -> Result<SigningKey, String> {
+    let key_hex = if let Some(pos) = args.iter().position(|a| a == "--key-env") {
+        let var = args
+            .get(pos + 1)
+            .ok_or("missing variable name after --key-env")?;
+        std::env::var(var).map_err(|_| format!("environment variable '{var}' is not set"))?
+    } else {
+        let key_path = PathBuf::from(arg_val(args, "--key")?);
+        fs::read_to_string(&key_path).map_err(|e| format!("read key: {e}"))?
+    };
+    let key_arr: [u8; 32] = hex_decode(&key_hex)?
+        .try_into()
+        .map_err(|_| "signing key must be 32 bytes (64 hex chars)".to_string())?;
+    Ok(SigningKey::from_bytes(&key_arr))
+}
+
+fn cmd_sign(args: &[String]) -> Result<(), String> {
+    let file = PathBuf::from(arg_val(args, "--file")?);
+    let sk = load_signing_key(args)?;
+    let data = fs::read(&file).map_err(|e| format!("read archive: {e}"))?;
+    let digest = sha256_bytes(&data);
+    let sha256 = hex_encode(&digest);
+    let sig_hex = hex_encode(&sk.sign(&digest).to_bytes());
+    let sig_path = PathBuf::from(format!("{}.sig", file.display()));
+    fs::write(&sig_path, format!("{sig_hex}\n")).map_err(|e| format!("write sig: {e}"))?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "file": file.display().to_string(),
+            "sig_file": sig_path.display().to_string(),
+            "sha256": sha256,
+            "signature": sig_hex,
+            "public_key_hex": hex_encode(sk.verifying_key().as_bytes()),
+        })
+    );
+    Ok(())
+}
+
+fn cmd_pubkey(args: &[String]) -> Result<(), String> {
+    let sk = load_signing_key(args)?;
+    println!("{}", hex_encode(sk.verifying_key().as_bytes()));
+    Ok(())
+}
+
 fn cmd_verify(args: &[String]) -> Result<(), String> {
     let file = PathBuf::from(arg_val(args, "--file")?);
     let pub_path = PathBuf::from(arg_val(args, "--pub")?);
@@ -147,12 +191,16 @@ fn main() {
     let res = match args.first().map(String::as_str) {
         Some("keygen") => cmd_keygen(&args[1..]),
         Some("pack") => cmd_pack(&args[1..]),
+        Some("sign") => cmd_sign(&args[1..]),
+        Some("pubkey") => cmd_pubkey(&args[1..]),
         Some("verify") => cmd_verify(&args[1..]),
         _ => {
             eprintln!(
                 "Usage:\n  \
                  fh-sign keygen --out <prefix>\n  \
                  fh-sign pack --dir <module_dir> --out <bundle.tar.gz> --key <prefix.key>\n  \
+                 fh-sign sign --file <bundle.tar.gz> (--key <prefix.key> | --key-env <VAR>)\n  \
+                 fh-sign pubkey (--key <prefix.key> | --key-env <VAR>)\n  \
                  fh-sign verify --file <bundle.tar.gz> --pub <prefix.pub> --sig <bundle.sig> --sha256 <hex>"
             );
             std::process::exit(2);

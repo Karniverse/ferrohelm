@@ -1,10 +1,13 @@
 <script>
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { apiFetch, fmtTime } from '../lib/api.js';
+
+  let { initialUnit = '' } = $props();
 
   let entries = $state([]);
   let source = $state('');
   let unit = $state('');
+  let lastAppliedInitial = null;
   let limit = $state(120);
   let maxPrio = $state(7);
   let autoTail = $state(false);
@@ -13,17 +16,17 @@
 
   const visibleEntries = $derived(entries.filter((e) => (e.priority ?? 6) <= maxPrio));
 
-  function exportLogs() {
-    const text = visibleEntries
-      .map((e) => `${new Date(e.timestamp_unix_ms).toISOString()} [${prioLabel[e.priority] || 'INFO'}] ${e.unit}: ${e.message}`)
-      .join('\n');
-    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'ferrohelm-logs.txt';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }
+  const downloadHref = (fmt) => {
+    const params = new URLSearchParams({
+      format: fmt,
+      limit: String(downloadLimit),
+      max_prio: String(maxPrio),
+    });
+    if (unit.trim()) params.set('unit', unit.trim());
+    return `/api/logs/download?${params}`;
+  };
+
+  let downloadLimit = $state(2000);
 
   $effect(() => {
     if (!autoTail) return;
@@ -57,7 +60,14 @@
     }
   }
 
-  onMount(load);
+  $effect(() => {
+    const incoming = (initialUnit || '').trim();
+    if (incoming !== lastAppliedInitial) {
+      lastAppliedInitial = incoming;
+      unit = incoming;
+      untrack(() => load());
+    }
+  });
 </script>
 
 <div class="toolbar">
@@ -76,7 +86,13 @@
   <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-muted);cursor:pointer;">
     <input type="checkbox" bind:checked={autoTail} /> Tail (4s)
   </label>
-  <button class="btn sm" onclick={exportLogs} disabled={!visibleEntries.length}>Export</button>
+  <select class="select" style="width: auto;" bind:value={downloadLimit} aria-label="Download line count" title="Lines included when downloading logs">
+    <option value={500}>DL 500</option>
+    <option value={2000}>DL 2000</option>
+    <option value={5000}>DL 5000</option>
+  </select>
+  <a class="btn sm" href={downloadHref('txt')} download style="text-decoration:none;" title="Download matching logs as plain text">Download .txt</a>
+  <a class="btn sm" href={downloadHref('json')} download style="text-decoration:none;" title="Download matching logs as JSON">.json</a>
   <button class="btn primary sm" onclick={load} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</button>
   {#if source}
     <span class="badge mono" style="margin-left: auto;">source: {source}</span>

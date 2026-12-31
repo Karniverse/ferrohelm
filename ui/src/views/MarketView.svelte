@@ -29,10 +29,41 @@
   let defaultRegistryUrl = $state('');
   let registryErr = $state('');
   let registryFetched = $state(false);
-  let allowUnsignedOfficial = $state(true);
+  let allowUnsignedOfficial = $state(false);
   let regBusy = $state(false);
   let busy = $state(false);
   let pendingConfirm = $state(null); // { kind: 'key'|'mod', id, label }
+  let updatesAvailable = $derived(registryModules.filter((m) => m.update_available).length);
+
+  async function updateAllModules() {
+    const list = registryModules.filter((m) => m.update_available);
+    if (!list.length) return;
+    busy = true;
+    err = '';
+    msg = '';
+    let ok = 0;
+    for (const item of list) {
+      try {
+        await apiFetch('/api/market/install-remote', {
+          method: 'POST',
+          json: {
+            url: item.url,
+            sha256: item.sha256,
+            signature: item.signature || '',
+            allow_unsigned_official: !item.signature && allowUnsignedOfficial,
+          },
+        });
+        ok += 1;
+      } catch (ex) {
+        err = `Update failed for ${item.id}: ${ex.message}`;
+        break;
+      }
+    }
+    if (ok > 0) msg = `Updated ${ok} external module(s) cleanly (state preserved).`;
+    await load();
+    await fetchRegistry('github', true);
+    busy = false;
+  }
 
   async function fetchRegistry(source = '', silent = false) {
     regBusy = true;
@@ -311,6 +342,7 @@
   {:else}
     <div class="grid grid-3">
       {#each filteredInstalled as mod (mod.id)}
+        {@const regUpd = registryById[mod.id]?.update_available ? registryById[mod.id] : null}
         <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
             <strong style="font-size: 13px; display: inline-flex; align-items: center; gap: 6px;">
@@ -319,9 +351,12 @@
               </svg>
               {mod.name}
             </strong>
-            <span class={`badge mono ${mod.running ? 'ok' : ''}`}>
-              {mod.running ? `PID ${mod.pid}` : '0 MB idle'}
-            </span>
+            <div style="display:flex;gap:4px;align-items:center;">
+              {#if regUpd}<span class="badge warn mono">v{regUpd.version}</span>{/if}
+              <span class={`badge mono ${mod.running ? 'ok' : ''}`}>
+                {mod.running ? `PID ${mod.pid}` : '0 MB idle'}
+              </span>
+            </div>
           </div>
           <div class="mono" style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
             {mod.id} · v{mod.version} · idle {mod.idle_timeout_secs}s
@@ -350,8 +385,13 @@
               >{kind}</span>
             {/each}
           </div>
-          <div style="display: flex; gap: 6px;">
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
             <button class="btn primary sm" onclick={() => onOpenModule(mod.id)}>Open</button>
+            {#if regUpd && isAdmin}
+              <button class="btn sm" style="border-color:var(--accent);color:var(--accent);" disabled={busy} onclick={() => installRemote(regUpd)}>
+                Update v{regUpd.version}
+              </button>
+            {/if}
             {#if mod.running}
               <button class="btn sm" onclick={() => stopMod(mod.id)}>Stop</button>
             {/if}
@@ -448,6 +488,11 @@
   <div class="card-head">
     <span class="card-label">GitHub Releases Marketplace &amp; Remote Registry</span>
     <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+      {#if updatesAvailable > 0 && isAdmin}
+        <button class="btn sm primary" onclick={updateAllModules} disabled={busy}>
+          Update All ({updatesAvailable})
+        </button>
+      {/if}
       <button class="btn sm primary" onclick={() => fetchRegistry('github')} disabled={regBusy}>
         {regBusy ? 'Fetching…' : 'Browse GitHub Releases'}
       </button>

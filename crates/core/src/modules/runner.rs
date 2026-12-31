@@ -72,6 +72,10 @@ impl RunningChild {
     }
 }
 
+/// Built-in official FerroHelm Ed25519 release-signing public key (private key stored only in GitHub Secret `FERROHELM_SIGNING_KEY`).
+pub const OFFICIAL_SIGNING_PUBKEY: &str =
+    "f7743cde5d11e1f6d28252d69da1ff25a10012b69b2fb99f269a3ec04fd49f19";
+
 pub struct ModuleManager {
     modules_dir: PathBuf,
     keys_path: PathBuf,
@@ -147,7 +151,12 @@ impl ModuleManager {
     }
 
     pub fn all_trusted_keys(&self) -> Vec<String> {
-        let mut out = self.cli_keys.clone();
+        let mut out = vec![OFFICIAL_SIGNING_PUBKEY.to_string()];
+        for k in &self.cli_keys {
+            if !out.iter().any(|x| x.eq_ignore_ascii_case(k)) {
+                out.push(k.clone());
+            }
+        }
         for k in self.persisted_keys() {
             if !out.iter().any(|x| x.eq_ignore_ascii_case(&k)) {
                 out.push(k);

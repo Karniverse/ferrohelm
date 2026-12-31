@@ -7,11 +7,13 @@
 use ferrohelm_sdk::helper::DEFAULT_HELPER_SOCKET;
 #[cfg(unix)]
 use ferrohelm_sdk::helper::{
-    ConfigValidator, FirewallDirection, FirewallOp, FirewallProto, FirewallRuleAction, HelperOp,
-    MAX_CONFIG_BYTES, MailQueueVerb, PackageJobKind, PowerVerb, VmVerb, is_sensitive_key_path,
-    validate_config_path, validate_firewall_comment, validate_firewall_from,
-    validate_firewall_port, validate_governor, validate_package_name, validate_queue_id,
-    validate_release_tag, validate_signal_pid, validate_sysctl, validate_unit_name,
+    ConfigValidator, CronTarget, FirewallDirection, FirewallOp, FirewallProto, FirewallRuleAction,
+    HelperOp, MAX_CONFIG_BYTES, MailQueueVerb, PackageJobKind, PowerVerb, USER_FS_CHUNK_BYTES,
+    UserFsOp, VmVerb, b64_decode, b64_encode, is_sensitive_key_path, validate_config_path,
+    validate_cron_d_name, validate_cron_user, validate_editable_unit_name,
+    validate_firewall_comment, validate_firewall_from, validate_firewall_port, validate_governor,
+    validate_os_user, validate_package_name, validate_queue_id, validate_release_tag,
+    validate_signal_pid, validate_sysctl, validate_unit_name, validate_user_fs_path,
     validate_vm_name,
 };
 #[cfg(unix)]
@@ -501,8 +503,925 @@ fn dispatch(op: HelperOp, peer_pid: u32) -> Result<serde_json::Value, String> {
         HelperOp::PackageJobStart { job } => start_pkg_job(job),
         HelperOp::PackageJobStatus { job_id } => get_pkg_job_status(job_id.as_deref()),
         HelperOp::ProcessSignal { pid, force } => run_process_signal(pid, force, peer_pid),
+        HelperOp::PortOwners { port, end_port, proto } => run_port_owners(port, end_port, proto),
+        HelperOp::UnitRead { unit } => run_unit_read(&unit),
+        HelperOp::UnitWrite { unit, content, as_dropin } => run_unit_write(&unit, &content, as_dropin),
+        HelperOp::UserFs { os_user, writable, action } => run_user_fs(&os_user, writable, action),
+        HelperOp::CronList => run_cron_list(),
+        HelperOp::CronRead { target } => run_cron_read(target),
+        HelperOp::CronWrite { target, content } => run_cron_write(target, &content),
         HelperOp::SelfUpdate { tag } => run_self_update(&tag),
     }
+}
+
+#[cfg(unix)]
+fn count_cron_active_lines(text: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !(l.contains('=') && !l.contains(' ')))
+        .count()
+}
+
+#[cfg(unix)]
+fn run_cron_list() -> Result<serde_json::Value, String> {
+    let mut files = Vec::new();
+    let mut entries = Vec::new();
+
+    if let Ok(raw) = std::fs::read_to_string("/etc/crontab") {
+        files.push(json!({
+            "kind": "system",
+            "name": "crontab",
+            "label": "/etc/crontab",
+            "entry_count": count_cron_active_lines(&raw),
+            "size": raw.len(),
+        }));
+        for line in raw.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') || (line.contains('=') && !line.contains(' ')) {
+                continue;
+            }
+            entries.push(json!({ "source": "/etc/crontab", "kind": "system", "name": "crontab", "entry": line }));
+        }
+    }
+
+    if let Ok(rd) = std::fs::read_dir("/etc/cron.d") {
+        let mut list: Vec<_> = rd.flatten().collect();
+        list.sort_by_key(|e| e.file_name());
+        for item in list {
+            let p = item.path();
+            if !std::fs::symlink_metadata(&p).map(|m| m.file_type().is_file()).unwrap_or(false) { continue; }
+            let name = item.file_name().to_string_lossy().into_owned();
+            if validate_cron_d_name(&name).is_err() { continue; }
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                files.push(json!({
+                    "kind": "crond",
+                    "name": name,
+                    "label": format!("/etc/cron.d/{name}"),
+                    "entry_count": count_cron_active_lines(&raw),
+                    "size": raw.len(),
+                }));
+                for line in raw.lines().map(str::trim) {
+                    if line.is_empty() || line.starts_with('#') || (line.contains('=') && !line.contains(' ')) {
+                        continue;
+                    }
+                    entries.push(json!({ "source": format!("/etc/cron.d/{name}"), "kind": "crond", "name": name, "entry": line }));
+                }
+            }
+        }
+    }
+
+    // Enumerate all user crontabs across Debian/Ubuntu and RHEL/Alpine spool dirs.
+    let mut users_seen = std::collections::BTreeSet::<String>::new();
+    for spool in ["/var/spool/cron/crontabs", "/var/spool/cron"] {
+        if let Ok(rd) = std::fs::read_dir(spool) {
+            for item in rd.flatten() {
+                let p = item.path();
+                if std::fs::symlink_metadata(&p).map(|m| m.file_type().is_file()).unwrap_or(false) {
+                    let u = item.file_name().to_string_lossy().into_owned();
+                    if validate_cron_user(&u).is_ok() {
+                        users_seen.insert(u);
+                    }
+                }
+            }
+        }
+    }
+    let crontab_bin = find_bin("crontab");
+    for user in users_seen {
+        let raw = Command::new(&crontab_bin)
+            .args(["-u", &user, "-l"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default();
+        files.push(json!({
+            "kind": "user",
+            "name": user,
+            "label": format!("User crontab: {user}"),
+            "entry_count": count_cron_active_lines(&raw),
+            "size": raw.len(),
+        }));
+        for line in raw.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') || (line.contains('=') && !line.contains(' ')) {
+                continue;
+            }
+            entries.push(json!({ "source": format!("crontab ({user})"), "kind": "user", "name": user, "entry": line }));
+        }
+    }
+
+    Ok(json!({ "ok": true, "files": files, "entries": entries }))
+}
+
+#[cfg(unix)]
+fn verify_cron_user_exists(user: &str) -> Result<(), String> {
+    validate_cron_user(user)?;
+    let c = std::ffi::CString::new(user).map_err(|_| "invalid user")?;
+    let pw = unsafe { libc::getpwnam(c.as_ptr()) };
+    if pw.is_null() {
+        return Err(format!("user '{user}' does not exist"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn run_cron_read(target: CronTarget) -> Result<serde_json::Value, String> {
+    match target {
+        CronTarget::SystemCrontab => {
+            let content = std::fs::read_to_string("/etc/crontab").unwrap_or_default();
+            Ok(json!({ "ok": true, "kind": "system", "name": "crontab", "label": "/etc/crontab", "has_user_col": true, "content": content }))
+        }
+        CronTarget::CronD { name } => {
+            validate_cron_d_name(&name)?;
+            let path = format!("/etc/cron.d/{name}");
+            let content = if Path::new(&path).is_file() {
+                let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+                if meta.file_type().is_symlink() {
+                    return Err("refusing to read symlink in /etc/cron.d".into());
+                }
+                std::fs::read_to_string(&path).map_err(|e| e.to_string())?
+            } else {
+                String::new()
+            };
+            Ok(json!({ "ok": true, "kind": "crond", "name": name, "label": path, "has_user_col": true, "content": content }))
+        }
+        CronTarget::UserCrontab { user } => {
+            verify_cron_user_exists(&user)?;
+            let out = Command::new(find_bin("crontab"))
+                .args(["-u", &user, "-l"])
+                .output()
+                .map_err(|e| format!("crontab exec failed: {e}"))?;
+            let content = if out.status.success() {
+                String::from_utf8_lossy(&out.stdout).into_owned()
+            } else {
+                String::new()
+            };
+            Ok(json!({
+                "ok": true,
+                "kind": "user",
+                "name": user,
+                "label": format!("User crontab: {user}"),
+                "has_user_col": false,
+                "content": content,
+            }))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn run_cron_write(target: CronTarget, content: &str) -> Result<serde_json::Value, String> {
+    if content.len() > 256 * 1024 {
+        return Err("crontab exceeds 256 KiB limit".into());
+    }
+    // POSIX cron silently ignores the last line unless terminated by '\n'.
+    let normalized = if content.is_empty() || content.ends_with('\n') {
+        content.to_string()
+    } else {
+        format!("{content}\n")
+    };
+    match target {
+        CronTarget::SystemCrontab => write_cron_file("/etc/crontab", &normalized),
+        CronTarget::CronD { name } => {
+            validate_cron_d_name(&name)?;
+            let path = format!("/etc/cron.d/{name}");
+            write_cron_file(&path, &normalized)
+        }
+        CronTarget::UserCrontab { user } => {
+            verify_cron_user_exists(&user)?;
+            let bin = find_bin("crontab");
+            let mut child = Command::new(&bin)
+                .args(["-u", &user, "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("crontab spawn failed: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(normalized.as_bytes()).map_err(|e| format!("crontab write: {e}"))?;
+            }
+            let out = child.wait_with_output().map_err(|e| format!("crontab wait: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "kind": "user", "name": user, "label": format!("User crontab: {user}") }))
+            } else {
+                Err(format!(
+                    "crontab validation failed: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn write_cron_file(path_str: &str, content: &str) -> Result<serde_json::Value, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let target = Path::new(path_str);
+    let existed = target.is_file();
+    if existed {
+        if std::fs::symlink_metadata(target)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("refusing to overwrite symlink crontab".into());
+        }
+    }
+    let backup_path = format!("{path_str}.bak");
+    if existed {
+        std::fs::copy(target, &backup_path).map_err(|e| format!("backup failed: {e}"))?;
+    }
+    let tmp_path = format!("{path_str}.ferrohelm.tmp");
+    let _ = std::fs::remove_file(&tmp_path);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp_path)
+        .map_err(|e| format!("create tmp failed: {e}"))?;
+    f.write_all(content.as_bytes()).map_err(|e| format!("write tmp failed: {e}"))?;
+    let _ = f.sync_all();
+    drop(f);
+    std::fs::rename(&tmp_path, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("rename failed: {e}")
+    })?;
+    Ok(json!({
+        "ok": true,
+        "path": path_str,
+        "backup": if existed { Some(backup_path) } else { None },
+    }))
+}
+
+#[cfg(unix)]
+fn is_user_fs_mutating(op: &UserFsOp) -> bool {
+    matches!(
+        op,
+        UserFsOp::Write { .. }
+            | UserFsOp::UploadChunk { .. }
+            | UserFsOp::Mkdir { .. }
+            | UserFsOp::Delete { .. }
+            | UserFsOp::RestoreBackup { .. }
+    )
+}
+
+#[cfg(unix)]
+fn resolve_non_root_os_user(username: &str) -> Result<(u32, u32, Vec<libc::gid_t>), String> {
+    validate_os_user(username)?;
+    let c_name = std::ffi::CString::new(username).map_err(|_| "invalid os_user")?;
+    unsafe {
+        let pw = libc::getpwnam(c_name.as_ptr());
+        if pw.is_null() {
+            return Err(format!("local user '{username}' does not exist"));
+        }
+        let uid = (*pw).pw_uid;
+        let gid = (*pw).pw_gid;
+        if uid < 1000 || uid >= 65534 || gid == 0 {
+            return Err(format!("refusing to link privileged/system user '{username}' (uid={uid}, gid={gid})"));
+        }
+        let mut ngroups: libc::c_int = 32;
+        let mut groups = vec![0 as libc::gid_t; ngroups as usize];
+        let rc = libc::getgrouplist(c_name.as_ptr(), gid, groups.as_mut_ptr(), &mut ngroups);
+        if rc < 0 && ngroups > 32 && ngroups <= 256 {
+            groups.resize(ngroups as usize, 0);
+            let _ = libc::getgrouplist(c_name.as_ptr(), gid, groups.as_mut_ptr(), &mut ngroups);
+        }
+        let count = ngroups.max(0).min(groups.len() as libc::c_int) as usize;
+        groups.truncate(count);
+        groups.retain(|&g| g != 0);
+        if !groups.contains(&gid) {
+            groups.push(gid);
+        }
+        Ok((uid, gid, groups))
+    }
+}
+
+#[cfg(unix)]
+fn run_user_fs(os_user: &str, writable: bool, action: UserFsOp) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+
+    if is_user_fs_mutating(&action) && !writable {
+        return Err(format!("file access for linked user '{os_user}' is set to read-only"));
+    }
+    let (uid, gid, supp_groups) = resolve_non_root_os_user(os_user)?;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let payload = serde_json::to_vec(&action).map_err(|e| e.to_string())?;
+
+    let mut cmd = Command::new(exe);
+    cmd.arg("--user-fs-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Permanently drop real/effective/saved UID, GID, and supplementary groups before exec.
+    let euid = unsafe { libc::geteuid() };
+    if euid == 0 {
+        cmd.uid(uid).gid(gid);
+        let gids = supp_groups;
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::setgroups(gids.len(), gids.as_ptr()) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    } else if euid != uid {
+        return Err("ferrohelm-helper must run as root to impersonate a linked OS user".into());
+    }
+
+    let mut child = cmd.spawn().map_err(|e| format!("spawn user-fs worker failed: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(&payload).map_err(|e| format!("worker write failed: {e}"))?;
+    }
+    let mut out_buf = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        stdout
+            .take(4 * 1024 * 1024)
+            .read_to_end(&mut out_buf)
+            .map_err(|e| format!("worker read failed: {e}"))?;
+    }
+    let mut err_buf = Vec::new();
+    if let Some(stderr) = child.stderr.take() {
+        let _ = stderr.take(4096).read_to_end(&mut err_buf);
+    }
+    let status = child.wait().map_err(|e| format!("worker wait failed: {e}"))?;
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&err_buf).trim().to_string();
+        return Err(if msg.is_empty() {
+            format!("user-fs worker exited with {status}")
+        } else {
+            msg
+        });
+    }
+    serde_json::from_slice(&out_buf).map_err(|e| format!("invalid worker response: {e}"))
+}
+
+#[cfg(unix)]
+fn simple_diff_lines(old_text: &str, new_text: &str) -> Vec<serde_json::Value> {
+    let old_l: Vec<&str> = old_text.lines().collect();
+    let new_l: Vec<&str> = new_text.lines().collect();
+    let max_len = old_l.len().max(new_l.len()).min(400);
+    let mut out = Vec::new();
+    for i in 0..max_len {
+        match (old_l.get(i), new_l.get(i)) {
+            (Some(o), Some(n)) if o == n => out.push(json!({ "op": "eq", "line": i + 1, "text": o })),
+            (o, n) => {
+                if let Some(ov) = o { out.push(json!({ "op": "del", "line": i + 1, "text": ov })); }
+                if let Some(nv) = n { out.push(json!({ "op": "add", "line": i + 1, "text": nv })); }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(unix)]
+fn exec_user_fs_op(action: UserFsOp) -> Result<serde_json::Value, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::UNIX_EPOCH;
+
+    match action {
+        UserFsOp::List { path } => {
+            validate_user_fs_path(&path)?;
+            let dir = Path::new(&path);
+            let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read directory: {e}"))?;
+            let mut entries = Vec::new();
+            for item in rd.flatten().take(1000) {
+                let Ok(meta) = item.metadata() else { continue };
+                let modified_unix_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                entries.push(json!({
+                    "name": item.file_name().to_string_lossy(),
+                    "path": item.path().to_string_lossy(),
+                    "is_dir": meta.is_dir(),
+                    "size": meta.len(),
+                    "modified_unix_ms": modified_unix_ms,
+                }));
+            }
+            entries.sort_by(|a, b| {
+                let ad = a["is_dir"].as_bool().unwrap_or(false);
+                let bd = b["is_dir"].as_bool().unwrap_or(false);
+                bd.cmp(&ad).then_with(|| {
+                    a["name"].as_str().unwrap_or("").to_lowercase()
+                        .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+                })
+            });
+            let parent = if path != "/" {
+                dir.parent().map(|p| p.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+            Ok(json!({ "path": path, "parent": parent, "entries": entries }))
+        }
+        UserFsOp::ReadChunk { path, offset, len } => {
+            validate_user_fs_path(&path)?;
+            let want = (len as usize).clamp(1, USER_FS_CHUNK_BYTES);
+            let mut f = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)
+                .map_err(|e| format!("cannot open file: {e}"))?;
+            let meta = f.metadata().map_err(|e| e.to_string())?;
+            if !meta.is_file() {
+                return Err("path is not a regular file".into());
+            }
+            let total_size = meta.len();
+            f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            let mut buf = vec![0u8; want];
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            buf.truncate(n);
+            let eof = offset.saturating_add(n as u64) >= total_size || n == 0;
+            Ok(json!({
+                "total_size": total_size,
+                "offset": offset,
+                "data_b64": b64_encode(&buf),
+                "eof": eof,
+            }))
+        }
+        UserFsOp::Write { path, content_b64, backup } => {
+            validate_user_fs_path(&path)?;
+            let bytes = b64_decode(&content_b64).map_err(str::to_string)?;
+            if bytes.len() > 4 * 1024 * 1024 {
+                return Err("content exceeds 4 MiB editor limit".into());
+            }
+            let target = Path::new(&path);
+            let mut bak_out: Option<String> = None;
+            if backup && target.is_file() {
+                let is_link = std::fs::symlink_metadata(target)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true);
+                if is_link {
+                    return Err("refusing to write through a symlink".into());
+                }
+                let bak = target.with_file_name(format!(
+                    "{}.bak",
+                    target.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                let bak_safe = std::fs::symlink_metadata(&bak)
+                    .map(|m| !m.file_type().is_symlink())
+                    .unwrap_or(true);
+                if bak_safe && std::fs::copy(target, &bak).is_ok() {
+                    bak_out = Some(bak.to_string_lossy().into_owned());
+                }
+            }
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o644)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(target)
+                .map_err(|e| format!("write failed: {e}"))?;
+            f.write_all(&bytes).map_err(|e| format!("write failed: {e}"))?;
+            let _ = f.sync_all();
+            Ok(json!({ "ok": true, "backup": bak_out }))
+        }
+        UserFsOp::UploadChunk { path, offset, data_b64 } => {
+            validate_user_fs_path(&path)?;
+            let bytes = b64_decode(&data_b64).map_err(str::to_string)?;
+            if bytes.len() > USER_FS_CHUNK_BYTES {
+                return Err("upload chunk exceeds 512 KiB".into());
+            }
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).mode(0o644).custom_flags(libc::O_NOFOLLOW);
+            if offset == 0 {
+                opts.truncate(true);
+            }
+            let mut f = opts.open(&path).map_err(|e| format!("upload failed: {e}"))?;
+            if offset > 0 {
+                f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            }
+            f.write_all(&bytes).map_err(|e| format!("upload write failed: {e}"))?;
+            Ok(json!({ "ok": true, "written": bytes.len() }))
+        }
+        UserFsOp::Mkdir { parent, name } => {
+            validate_user_fs_path(&parent)?;
+            if name.is_empty() || name.len() > 255 || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+                return Err("invalid folder name".into());
+            }
+            let dest = Path::new(&parent).join(&name);
+            std::fs::create_dir(&dest).map_err(|e| format!("mkdir failed: {e}"))?;
+            Ok(json!({ "ok": true, "path": dest.to_string_lossy() }))
+        }
+        UserFsOp::Delete { path } => {
+            validate_user_fs_path(&path)?;
+            if path == "/" {
+                return Err("refusing to delete root '/'".into());
+            }
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("delete failed: {e}"))?;
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                std::fs::remove_dir_all(&path).map_err(|e| format!("delete failed: {e}"))?;
+            } else {
+                std::fs::remove_file(&path).map_err(|e| format!("delete failed: {e}"))?;
+            }
+            Ok(json!({ "ok": true }))
+        }
+        UserFsOp::DiffBackup { path } => {
+            validate_user_fs_path(&path)?;
+            let target = Path::new(&path);
+            let bak = target.with_file_name(format!(
+                "{}.bak",
+                target.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            let cur = std::fs::read_to_string(target).map_err(|_| "file is not readable UTF-8 text".to_string())?;
+            let old = std::fs::read_to_string(&bak).map_err(|_| "no .bak snapshot found for this file".to_string())?;
+            let lines = simple_diff_lines(&old, &cur);
+            let changed = lines.iter().filter(|r| r["op"] != "eq").count();
+            Ok(json!({
+                "path": path,
+                "backup": bak.to_string_lossy(),
+                "changed_lines": changed,
+                "lines": lines,
+            }))
+        }
+        UserFsOp::RestoreBackup { path } => {
+            validate_user_fs_path(&path)?;
+            let target = Path::new(&path);
+            let bak = target.with_file_name(format!(
+                "{}.bak",
+                target.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            let bak_meta = std::fs::symlink_metadata(&bak).map_err(|_| "no .bak snapshot found".to_string())?;
+            if bak_meta.file_type().is_symlink() || !bak_meta.is_file() {
+                return Err("backup path is not a regular file".into());
+            }
+            let bytes = std::fs::read(&bak).map_err(|e| format!("read backup failed: {e}"))?;
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o644)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(target)
+                .map_err(|e| format!("restore failed: {e}"))?;
+            f.write_all(&bytes).map_err(|e| format!("restore failed: {e}"))?;
+            let _ = f.sync_all();
+            Ok(json!({ "ok": true, "path": path }))
+        }
+    }
+}
+
+#[cfg(unix)]
+fn run_user_fs_worker_stdin() -> ! {
+    use std::io::Read;
+    let uid = unsafe { libc::getuid() };
+    let euid = unsafe { libc::geteuid() };
+    if uid < 1000 || euid < 1000 {
+        eprintln!("refusing to run user-fs worker with privileged uid={uid} euid={euid}");
+        std::process::exit(1);
+    }
+    unsafe {
+        libc::umask(0o022);
+    }
+    let mut input = Vec::new();
+    if std::io::stdin().take(4 * 1024 * 1024).read_to_end(&mut input).is_err() {
+        eprintln!("failed reading worker request");
+        std::process::exit(1);
+    }
+    let action: UserFsOp = match serde_json::from_slice(&input) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("invalid worker request: {e}");
+            std::process::exit(1);
+        }
+    };
+    match exec_user_fs_op(action) {
+        Ok(val) => {
+            let _ = serde_json::to_writer(std::io::stdout().lock(), &val);
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn parse_hex_addr_port(token: &str, ipv6: bool) -> (String, u16) {
+    let Some((ip_hex, port_hex)) = token.split_once(':') else {
+        return (token.into(), 0);
+    };
+    let port = u16::from_str_radix(port_hex, 16).unwrap_or(0);
+    if !ipv6 && ip_hex.len() == 8 {
+        if let Ok(v) = u32::from_str_radix(ip_hex, 16) {
+            let b = v.to_le_bytes();
+            return (format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]), port);
+        }
+    } else if ipv6 && ip_hex.len() == 32 {
+        if ip_hex == "00000000000000000000000000000000" {
+            return ("::".into(), port);
+        }
+        if ip_hex == "00000000000000000000000001000000" {
+            return ("::1".into(), port);
+        }
+        return (format!("[v6:{}]", &ip_hex[..8]), port);
+    }
+    (ip_hex.into(), port)
+}
+
+#[cfg(unix)]
+fn helper_lookup_user(pid: u32) -> String {
+    let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
+        return String::new();
+    };
+    let uid = raw
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|s| s.parse::<u32>().ok());
+    let Some(id) = uid else { return String::new(); };
+    unsafe {
+        let pw = libc::getpwuid(id);
+        if !pw.is_null() && !(*pw).pw_name.is_null() {
+            return std::ffi::CStr::from_ptr((*pw).pw_name)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
+    format!("uid:{id}")
+}
+
+#[cfg(unix)]
+fn helper_read_unit(pid: u32) -> String {
+    let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/cgroup")) else {
+        return String::new();
+    };
+    for line in raw.lines() {
+        let path = line.split(':').nth(2).unwrap_or("");
+        for seg in path.split('/').rev() {
+            if seg.ends_with(".service") || seg.ends_with(".scope") || seg.ends_with(".socket") {
+                return seg.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg(unix)]
+fn run_port_owners(port: u16, end_port: Option<u16>, proto: FirewallProto) -> Result<serde_json::Value, String> {
+    if port == 0 {
+        return Err("port must be 1..=65535".into());
+    }
+    let end = end_port.unwrap_or(port);
+    if end < port {
+        return Err("end_port must be >= port".into());
+    }
+
+    let mut targets: Vec<(&str, &str, bool, &str)> = Vec::new();
+    if matches!(proto, FirewallProto::Tcp | FirewallProto::Any) {
+        targets.push(("tcp", "/proc/net/tcp", false, "0A"));
+        targets.push(("tcp6", "/proc/net/tcp6", true, "0A"));
+    }
+    if matches!(proto, FirewallProto::Udp | FirewallProto::Any) {
+        targets.push(("udp", "/proc/net/udp", false, "07"));
+        targets.push(("udp6", "/proc/net/udp6", true, "07"));
+    }
+
+    // Collect matching socket inodes first so we only inspect PIDs holding relevant ports.
+    let mut sockets: Vec<(String, String, u16, String)> = Vec::new();
+    let mut want_inodes = std::collections::HashSet::<String>::new();
+    for (p_label, path, is_v6, state) in targets {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for line in raw.lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            if cols.len() < 10 || cols[3] != state {
+                continue;
+            }
+            let (addr, p_num) = parse_hex_addr_port(cols[1], is_v6);
+            if p_num >= port && p_num <= end {
+                want_inodes.insert(cols[9].to_string());
+                sockets.push((p_label.to_string(), addr, p_num, cols[9].to_string()));
+            }
+        }
+    }
+
+    let mut inode_map: std::collections::HashMap<String, (u32, String, String, String, String)> =
+        std::collections::HashMap::new();
+    if !want_inodes.is_empty() {
+        if let Ok(procs) = std::fs::read_dir("/proc") {
+            for ent in procs.flatten() {
+                let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                let Ok(fds) = std::fs::read_dir(ent.path().join("fd")) else {
+                    continue;
+                };
+                for fd in fds.flatten() {
+                    if let Ok(link) = std::fs::read_link(fd.path()) {
+                        let s = link.to_string_lossy();
+                        if let Some(ino) = s.strip_prefix("socket:[").and_then(|r| r.strip_suffix(']')) {
+                            if want_inodes.contains(ino) && !inode_map.contains_key(ino) {
+                                let name = std::fs::read_to_string(ent.path().join("comm"))
+                                    .map(|c| c.trim().to_string())
+                                    .unwrap_or_default();
+                                let cmd = std::fs::read(ent.path().join("cmdline"))
+                                    .ok()
+                                    .map(|b| {
+                                        b.split(|&c| c == 0)
+                                            .filter(|seg| !seg.is_empty())
+                                            .map(|seg| String::from_utf8_lossy(seg).into_owned())
+                                            .collect::<Vec<_>>()
+                                            .join(" ")
+                                            .chars()
+                                            .take(240)
+                                            .collect::<String>()
+                                    })
+                                    .unwrap_or_default();
+                                let user = helper_lookup_user(pid);
+                                let unit = helper_read_unit(pid);
+                                inode_map.insert(ino.to_string(), (pid, name, user, unit, cmd));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut owners = Vec::new();
+    let mut seen = std::collections::HashSet::<(String, u16, Option<u32>)>::new();
+    for (p_label, addr, p_num, ino) in sockets {
+        let info = inode_map.get(&ino);
+        let pid = info.map(|x| x.0);
+        if !seen.insert((p_label.clone(), p_num, pid)) {
+            continue;
+        }
+        owners.push(json!({
+            "proto": p_label,
+            "addr": addr,
+            "port": p_num,
+            "pid": pid,
+            "process": info.map(|x| x.1.as_str()).unwrap_or(""),
+            "user": info.map(|x| x.2.as_str()).unwrap_or(""),
+            "systemd_unit": info.map(|x| x.3.as_str()).unwrap_or(""),
+            "cmdline": info.map(|x| x.4.as_str()).unwrap_or(""),
+        }));
+    }
+    owners.sort_by_key(|v| v["port"].as_u64().unwrap_or(0));
+    Ok(json!({ "ok": true, "port": port, "end_port": end, "owners": owners }))
+}
+
+#[cfg(unix)]
+fn run_unit_read(unit: &str) -> Result<serde_json::Value, String> {
+    validate_editable_unit_name(unit)?;
+    let out = Command::new(find_bin("systemctl"))
+        .args(["show", "--property=FragmentPath", "--value", unit])
+        .output()
+        .map_err(|e| format!("systemctl show failed: {e}"))?;
+    let fragment_path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let dropin_path = format!("/etc/systemd/system/{unit}.d/override.conf");
+
+    let content = if !fragment_path.is_empty() && Path::new(&fragment_path).is_file() {
+        let meta = std::fs::symlink_metadata(&fragment_path).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_CONFIG_BYTES as u64 {
+            return Err("unit file exceeds 1 MiB limit".into());
+        }
+        std::fs::read_to_string(&fragment_path).map_err(|e| format!("read unit failed: {e}"))?
+    } else {
+        String::new()
+    };
+    let dropin_content = if Path::new(&dropin_path).is_file() {
+        std::fs::read_to_string(&dropin_path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let editable_direct = fragment_path.starts_with("/etc/systemd/system/");
+    Ok(json!({
+        "ok": true,
+        "unit": unit,
+        "fragment_path": fragment_path,
+        "editable_direct": editable_direct,
+        "dropin_path": dropin_path,
+        "content": content,
+        "dropin_content": dropin_content,
+    }))
+}
+
+#[cfg(unix)]
+fn run_unit_write(unit: &str, content: &str, as_dropin: bool) -> Result<serde_json::Value, String> {
+    validate_editable_unit_name(unit)?;
+    if content.len() > MAX_CONFIG_BYTES {
+        return Err("unit content exceeds 1 MiB limit".into());
+    }
+    let target_str = if as_dropin {
+        format!("/etc/systemd/system/{unit}.d/override.conf")
+    } else {
+        let out = Command::new(find_bin("systemctl"))
+            .args(["show", "--property=FragmentPath", "--value", unit])
+            .output()
+            .map_err(|e| format!("systemctl show failed: {e}"))?;
+        let fp = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !fp.starts_with("/etc/systemd/system/") {
+            return Err("vendor unit files under /lib or /usr/lib must be edited as a drop-in override".into());
+        }
+        fp
+    };
+    let target = Path::new(&target_str);
+    if target.exists() {
+        if std::fs::symlink_metadata(target)
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink()
+        {
+            return Err("refusing to overwrite symlink unit file".into());
+        }
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    }
+
+    let existed = target.is_file();
+    let backup_path = format!("{target_str}.bak");
+    if existed {
+        std::fs::copy(target, &backup_path).map_err(|e| format!("backup failed: {e}"))?;
+    }
+    let tmp_path = format!("{target_str}.ferrohelm.tmp");
+    let _ = std::fs::remove_file(&tmp_path);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp_path)
+            .map_err(|e| format!("create tmp failed: {e}"))?;
+        f.write_all(content.as_bytes()).map_err(|e| format!("write tmp failed: {e}"))?;
+        let _ = f.sync_all();
+    }
+    std::fs::rename(&tmp_path, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("atomic rename failed: {e}")
+    })?;
+
+    // Validate with systemd-analyze verify before reloading daemon.
+    let mut verify_output = String::new();
+    let sa = find_bin("systemd-analyze");
+    if Path::new(&sa).is_file() {
+        let verify_arg = if as_dropin { unit } else { &target_str };
+        // Reload first only after checking dropin/unit syntax; for drop-ins reload so verify sees it.
+        if as_dropin {
+            let _ = Command::new(find_bin("systemctl")).arg("daemon-reload").output();
+        }
+        if let Ok(vout) = Command::new(&sa).args(["verify", verify_arg]).output() {
+            let msg = format!(
+                "{}{}",
+                String::from_utf8_lossy(&vout.stdout),
+                String::from_utf8_lossy(&vout.stderr)
+            )
+            .trim()
+            .to_string();
+            // Roll back if systemd-analyze reports an actual syntax/assignment error inside our file.
+            let bad = msg.lines().any(|l| {
+                (l.contains(&target_str) || l.contains(unit))
+                    && (l.contains("Failed to parse")
+                        || l.contains("Unknown key")
+                        || l.contains("Invalid")
+                        || l.contains("Missing"))
+            });
+            if bad {
+                if existed {
+                    let _ = std::fs::rename(&backup_path, target);
+                } else {
+                    let _ = std::fs::remove_file(target);
+                }
+                let _ = Command::new(find_bin("systemctl")).arg("daemon-reload").output();
+                return Err(format!("systemd-analyze verify failed (rolled back): {msg}"));
+            }
+            verify_output = msg;
+        }
+    }
+
+    let reload = Command::new(find_bin("systemctl"))
+        .arg("daemon-reload")
+        .output()
+        .map_err(|e| format!("systemctl daemon-reload failed: {e}"))?;
+    if !reload.status.success() {
+        if existed {
+            let _ = std::fs::rename(&backup_path, target);
+        } else {
+            let _ = std::fs::remove_file(target);
+        }
+        let _ = Command::new(find_bin("systemctl")).arg("daemon-reload").output();
+        return Err(format!(
+            "daemon-reload failed (rolled back): {}",
+            String::from_utf8_lossy(&reload.stderr).trim()
+        ));
+    }
+
+    Ok(json!({
+        "ok": true,
+        "unit": unit,
+        "path": target_str,
+        "backup": if existed { Some(backup_path) } else { None },
+        "verify_output": verify_output,
+    }))
 }
 
 #[cfg(unix)]
@@ -1453,6 +2372,10 @@ fn run_daemon(_args: HelperArgs) -> Result<(), String> {
 }
 
 fn main() {
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("--user-fs-worker") {
+        run_user_fs_worker_stdin();
+    }
     let args = match parse_args() {
         Ok(Some(a)) => a,
         Ok(None) => return,

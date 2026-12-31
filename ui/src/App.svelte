@@ -64,7 +64,9 @@
   });
   let updateBannerDismissed = $state(false);
   let externalModules = $state([]);
-  let activeTab = $state(readHashTab());
+  const initRoute = parseHashRoute();
+  let activeTab = $state(initRoute.tab);
+  let logsUnit = $state(initRoute.unit);
   let mobileMenu = $state(false);
   let paletteOpen = $state(false);
   let acctMenuOpen = $state(false);
@@ -87,9 +89,16 @@
     }, 2800);
   }
 
+  function parseHashRoute() {
+    const raw = window.location.hash.replace(/^#\/?/, '').trim();
+    const qIdx = raw.indexOf('?');
+    const tab = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+    const params = new URLSearchParams(qIdx >= 0 ? raw.slice(qIdx + 1) : '');
+    return { tab, unit: params.get('unit') || '' };
+  }
+
   function readHashTab() {
-    const h = window.location.hash.replace(/^#\/?/, '').trim();
-    return h || '';
+    return parseHashRoute().tab;
   }
 
   function isNavVisible(item) {
@@ -398,11 +407,18 @@
     applyUiPrefs(sysMeta);
   }
 
-  function selectTab(id) {
+  function selectTab(id, opts = {}) {
     activeTab = id;
     mobileMenu = false;
     acctMenuOpen = false;
-    const targetHash = `#/${id}`;
+    let targetHash = `#/${id}`;
+    if (id === 'logs') {
+      const nextUnit = (opts.unit || '').trim();
+      logsUnit = nextUnit;
+      if (nextUnit) {
+        targetHash = `#/logs?unit=${encodeURIComponent(nextUnit)}`;
+      }
+    }
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash;
     }
@@ -417,7 +433,9 @@
       sseStatus = 'idle';
     };
     const onHash = () => {
-      const next = readHashTab() || sysMeta.default_view || 'overview';
+      const parsed = parseHashRoute();
+      const next = parsed.tab || sysMeta.default_view || 'overview';
+      if (parsed.tab === 'logs') logsUnit = parsed.unit;
       if (next !== activeTab) activeTab = next;
     };
     const onKey = (e) => {
@@ -677,7 +695,12 @@
           </div>
         {/if}
         {#if activeTab === 'overview'}
-          <OverviewView {session} onNavigate={selectTab} onOpenPalette={() => (paletteOpen = true)} />
+          <OverviewView
+            {session}
+            hasWebProxy={externalModules.some((m) => m.id === 'web-proxy')}
+            onNavigate={selectTab}
+            onOpenPalette={() => (paletteOpen = true)}
+          />
         {:else if activeTab === 'specs'}
           <SpecsView />
         {:else if activeTab === 'fleet'}
@@ -690,7 +713,7 @@
             defaultChartPoints={sysMeta.chart_points}
           />
         {:else if activeTab === 'processes'}
-          <ProcessesView intervalMs={sysMeta.process_interval_ms} />
+          <ProcessesView intervalMs={sysMeta.process_interval_ms} onOpenLogs={(u) => selectTab('logs', { unit: u })} />
         {:else if activeTab === 'files'}
           <FilesView />
         {:else if activeTab === 'terminal'}
@@ -704,7 +727,7 @@
             </div>
           {/if}
         {:else if activeTab === 'logs'}
-          <LogsView />
+          <LogsView initialUnit={logsUnit} />
         {:else if activeTab === 'market'}
           <MarketView
             {session}

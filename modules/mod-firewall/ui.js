@@ -9,6 +9,10 @@ export function mount(container, ctx) {
   let notice = null; // { kind: 'ok'|'err', text }
   let pendingToggle = null; // true (enable) | false (disable) | null
   let pendingDelete = null; // rule object | null
+  let selectedRule = null; // rule object | null
+  let portInfo = null; // response from /port-info
+  let portLoading = false;
+  let portErr = '';
   let draftIncoming = 'deny';
   let draftOutgoing = 'allow';
   let form = {
@@ -355,7 +359,7 @@ export function mount(container, ctx) {
                         rules.length
                           ? rules
                               .map(
-                                (r) => `<tr>
+                                (r) => `<tr data-rule-row="${esc(r.num)}" style="cursor:pointer;${selectedRule?.num === r.num ? 'background:var(--accent-soft, rgba(224,122,63,0.12));' : ''}" title="Click to inspect which process is listening on this port">
                                   <td class="mono" style="color:var(--text-muted);">${esc(r.num)}</td>
                                   <td class="mono">${esc(r.to)}</td>
                                   <td><span class="badge ${actionBadgeClass(r.action)}">${esc(r.action || '—')}</span></td>
@@ -380,6 +384,48 @@ export function mount(container, ctx) {
                   </table>
                 </div>
               </div>
+              ${
+                selectedRule
+                  ? `<div class="card" style="margin-top:12px;padding:12px 14px;">
+                      <div class="card-head" style="margin-bottom:8px;">
+                        <span class="card-label">Rule #${esc(selectedRule.num)} · ${esc(selectedRule.to)} (${esc(selectedRule.action)})</span>
+                        <button type="button" class="btn ghost sm" data-close-port>Close</button>
+                      </div>
+                      <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;" class="mono">
+                        From: ${esc(selectedRule.from || 'Anywhere')}${selectedRule.comment ? ` · ${esc(selectedRule.comment)}` : ''}
+                      </div>
+                      ${
+                        portLoading
+                          ? '<div class="mono" style="font-size:12px;color:var(--text-muted);">Looking up active listening processes…</div>'
+                          : portErr
+                            ? `<div class="alert err">${esc(portErr)}</div>`
+                            : portInfo?.note
+                              ? `<div style="font-size:12.5px;color:var(--text-muted);">${esc(portInfo.note)}</div>`
+                              : portInfo?.warning
+                                ? `<div class="alert warn">${esc(portInfo.warning)}</div>`
+                                : (portInfo?.owners || []).length
+                                  ? `<div style="display:flex;flex-direction:column;gap:8px;">
+                                      ${portInfo.owners.map((o) => `
+                                        <div style="background:var(--surface-elev);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;">
+                                          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                                            <span class="badge ok mono">${esc(o.proto)} ${esc(o.addr)}:${esc(o.port)}</span>
+                                            <strong class="mono">${esc(o.process || 'unknown')}</strong>
+                                            ${o.pid ? `<span class="badge mono">PID ${esc(o.pid)}</span>` : ''}
+                                            ${o.user ? `<span class="badge mono">${esc(o.user)}</span>` : ''}
+                                            ${o.systemd_unit ? `<span class="badge accent mono">${esc(o.systemd_unit)}</span><a class="btn ghost sm" href="#/logs?unit=${encodeURIComponent(o.systemd_unit)}" style="padding:1px 6px;font-size:11px;text-decoration:none;" title="Open journald logs for ${esc(o.systemd_unit)}">Logs ↗</a>` : ''}
+                                          </div>
+                                          ${o.cmdline ? `<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:4px;word-break:break-all;">${esc(o.cmdline)}</div>` : ''}
+                                        </div>
+                                      `).join('')}
+                                    </div>`
+                                  : `<div style="font-size:12.5px;color:var(--text-muted);">
+                                      No process is currently listening on <code class="mono">${esc(selectedRule.to)}</code>.
+                                      ${String(selectedRule.action || '').toUpperCase().startsWith('ALLOW') ? '<strong>This allow rule may be unused or the service is stopped.</strong>' : ''}
+                                    </div>`
+                      }
+                    </div>`
+                  : ''
+              }
             `
       }
     `;
@@ -451,8 +497,24 @@ export function mount(container, ctx) {
       runAddRule();
     });
 
+    container.querySelectorAll('[data-rule-row]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        const num = Number(row.getAttribute('data-rule-row'));
+        const target = rules.find((r) => Number(r.num) === num);
+        if (target) inspectRulePort(target);
+      });
+    });
+    container.querySelector('[data-close-port]')?.addEventListener('click', () => {
+      selectedRule = null;
+      portInfo = null;
+      portErr = '';
+      render();
+    });
+
     container.querySelectorAll('[data-del-num]').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
         if (!canMutate) return;
         const num = Number(btn.getAttribute('data-del-num'));
         const target = rules.find((r) => Number(r.num) === num);
@@ -481,6 +543,30 @@ export function mount(container, ctx) {
       }
       render();
     });
+  }
+
+  async function inspectRulePort(rule) {
+    selectedRule = rule;
+    portInfo = null;
+    portErr = '';
+    portLoading = true;
+    render();
+    try {
+      const to = String(rule.to || '').trim();
+      const [pPart, prPart] = to.includes('/') ? to.split('/') : [to, 'any'];
+      const res = await ctx.apiFetch(
+        `/api/m/firewall/port-info?port=${encodeURIComponent(pPart)}&proto=${encodeURIComponent(prPart || 'any')}`,
+      );
+      if (disposed || selectedRule?.num !== rule.num) return;
+      portInfo = res;
+    } catch (e) {
+      if (!disposed) portErr = e.message;
+    } finally {
+      if (!disposed) {
+        portLoading = false;
+        render();
+      }
+    }
   }
 
   async function runToggle() {

@@ -14,6 +14,76 @@
   let msg = $state('');
   let confirmTag = $state('');
   let expandedTag = $state('');
+  let modBusy = $state('');
+  let modRegistry = $state([]);
+  let modRegistryFetched = $state(false);
+  let modUpdatesAvail = $state(0);
+  let modRegistryUrl = $state('');
+  let allowUnsignedOfficial = $state(false);
+
+  async function checkModuleUpdates(silent = false) {
+    try {
+      const res = await apiFetch('/api/market/registry?source=github');
+      modRegistry = res.modules || [];
+      modUpdatesAvail = Number(res.updates_available || 0);
+      modRegistryUrl = res.source_url || '';
+      modRegistryFetched = true;
+    } catch (e) {
+      if (!silent) err = `Module update check failed: ${e.message}`;
+    }
+  }
+
+  async function updateOneModule(item) {
+    modBusy = item.id;
+    err = '';
+    msg = '';
+    try {
+      const res = await apiFetch('/api/market/install-remote', {
+        method: 'POST',
+        json: {
+          url: item.url,
+          sha256: item.sha256,
+          signature: item.signature || '',
+          allow_unsigned_official: !item.signature && allowUnsignedOfficial,
+        },
+      });
+      msg = `Updated module "${res.manifest.id}" to v${res.manifest.version} (state preserved).`;
+      await checkModuleUpdates(true);
+    } catch (ex) {
+      err = ex.message;
+    } finally {
+      modBusy = '';
+    }
+  }
+
+  async function updateAllModules() {
+    const list = modRegistry.filter((m) => m.update_available);
+    if (!list.length) return;
+    modBusy = '__all__';
+    err = '';
+    msg = '';
+    let ok = 0;
+    for (const item of list) {
+      try {
+        await apiFetch('/api/market/install-remote', {
+          method: 'POST',
+          json: {
+            url: item.url,
+            sha256: item.sha256,
+            signature: item.signature || '',
+            allow_unsigned_official: !item.signature && allowUnsignedOfficial,
+          },
+        });
+        ok += 1;
+      } catch (ex) {
+        err = `Failed updating ${item.id}: ${ex.message}`;
+        break;
+      }
+    }
+    if (ok > 0) msg = `Updated ${ok} module(s) cleanly (settings & state preserved).`;
+    await checkModuleUpdates(true);
+    modBusy = '';
+  }
 
   let data = $state({
     current_version: '0.1.0',
@@ -112,6 +182,7 @@
     try {
       const res = await apiFetch('/api/updates/check', { method: 'POST' });
       syncFromPayload(res);
+      await checkModuleUpdates(true);
       if (res.state?.last_error) {
         err = res.state.last_error;
       } else if (res.state?.update_available) {
@@ -170,9 +241,14 @@
     }
   }
 
-  onMount(load);
+  onMount(() => {
+    load();
+    checkModuleUpdates(true);
+  });
 
   const releases = $derived(data.state?.releases || []);
+  const moduleUpdates = $derived(modRegistry.filter((m) => m.update_available));
+  const installedFromReg = $derived(modRegistry.filter((m) => m.installed_version));
   const latestTag = $derived(data.state?.latest_tag || '');
   const updateAvail = $derived(Boolean(data.state?.update_available));
 </script>
@@ -340,6 +416,61 @@
       Update log (non-systemd fallback): <code class="mono">/var/log/ferrohelm-update.log</code> · systemd unit: <code class="mono">journalctl -u 'ferrohelm-self-update-*'</code>
     </div>
   </div>
+</div>
+
+<div class="card" style="margin-bottom: 14px;">
+  <div class="card-head">
+    <span class="card-label">External Module Updates</span>
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+      {#if modUpdatesAvail > 0}
+        <span class="badge warn">{modUpdatesAvail} update(s)</span>
+        {#if isAdmin}
+          <button class="btn primary sm" disabled={Boolean(modBusy)} onclick={updateAllModules}>
+            {modBusy === '__all__' ? 'Updating…' : 'Update All Modules'}
+          </button>
+        {/if}
+      {:else if modRegistryFetched && modRegistry.length}
+        <span class="badge ok">All installed modules up to date</span>
+      {/if}
+      <button class="btn sm" disabled={checking || Boolean(modBusy)} onclick={() => checkModuleUpdates(false)}>
+        Check Modules
+      </button>
+    </div>
+  </div>
+  {#if !modRegistryFetched}
+    <div style="font-size:12.5px;color:var(--text-muted);">Checking GitHub Releases module index…</div>
+  {:else if !modRegistry.length}
+    <p style="margin:0;font-size:12.5px;color:var(--text-muted);">
+      Each external module updates independently from <code class="mono" style="font-size:11px;">{modRegistryUrl || 'index-<os>-<arch>.json'}</code> (preserving <code class="mono">state/</code> with zero core downtime). Currently 0 standalone bundles are indexed until the next rolling <code class="mono">beta</code> build completes.
+    </p>
+  {:else if !moduleUpdates.length}
+    <p style="margin:0;font-size:12.5px;color:var(--text-muted);">
+      {installedFromReg.length} installed external module(s) checked against GitHub Releases — all are at the latest version. External modules update individually without restarting FerroHelm core.
+    </p>
+  {:else}
+    {#if moduleUpdates.some((m) => !m.signature)}
+      <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);margin-bottom:8px;cursor:pointer;">
+        <input type="checkbox" bind:checked={allowUnsignedOfficial} />
+        Allow SHA-256-only official GitHub bundles (until signing key is configured)
+      </label>
+    {/if}
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      {#each moduleUpdates as item (item.id)}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--surface-elev);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 12px;">
+          <div>
+            <strong>{item.name}</strong>
+            <span class="mono" style="font-size:11.5px;color:var(--text-muted);margin-left:8px;">
+              v{item.installed_version} → <strong style="color:var(--accent);">v{item.version}</strong>
+            </span>
+            <span class={`badge ${item.signature ? 'ok' : 'warn'}`} style="margin-left:6px;">{item.signature ? 'signed' : 'sha256'}</span>
+          </div>
+          <button class="btn primary sm" disabled={!isAdmin || Boolean(modBusy)} onclick={() => updateOneModule(item)}>
+            {modBusy === item.id ? 'Updating…' : `Update to v${item.version}`}
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <div class="card">

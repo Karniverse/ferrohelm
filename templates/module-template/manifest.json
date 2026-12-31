@@ -1,0 +1,15 @@
+{
+  "id": "example",
+  "name": "Example Module",
+  "version": "0.1.0",
+  "description": "Minimal starter template for custom FerroHelm external modules (0 MB idle until opened).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux", "windows"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "sys_metrics" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

@@ -146,6 +146,67 @@ pub enum PackageJobKind {
     },
 }
 
+/// Maximum file chunk size returned by [`UserFsOp::ReadChunk`] / accepted by [`UserFsOp::UploadChunk`].
+pub const USER_FS_CHUNK_BYTES: usize = 512 * 1024;
+
+/// Allowlisted operations executed strictly dropped to a linked non-root OS user (`uid >= 1000`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum UserFsOp {
+    List { path: String },
+    ReadChunk { path: String, offset: u64, len: u32 },
+    Write { path: String, content_b64: String, #[serde(default)] backup: bool },
+    UploadChunk { path: String, offset: u64, data_b64: String },
+    Mkdir { parent: String, name: String },
+    Delete { path: String },
+    DiffBackup { path: String },
+    RestoreBackup { path: String },
+}
+
+/// Allowlisted crontab target managed via `ferrohelm-helper`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CronTarget {
+    SystemCrontab,
+    CronD { name: String },
+    UserCrontab { user: String },
+}
+
+/// Validates a filename inside `/etc/cron.d/` (rejects dots, slashes, leading `-`).
+pub fn validate_cron_d_name(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() || name.len() > 64 {
+        return Err("cron.d name must be 1-64 characters");
+    }
+    if name.starts_with('.') || name.starts_with('-') || name.contains("..") {
+        return Err("cron.d name cannot start with '.' or '-' or contain '..'");
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("cron.d name may only contain letters, digits, '_' and '-'");
+    }
+    Ok(())
+}
+
+/// Validates a username for per-user crontab inspection/editing (strict POSIX syntax).
+pub fn validate_cron_user(user: &str) -> Result<(), &'static str> {
+    if user.is_empty() || user.len() > 32 {
+        return Err("cron user must be 1-32 characters");
+    }
+    let bytes = user.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return Err("cron user must start with an ASCII letter or '_'");
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("cron user contains disallowed characters");
+    }
+    Ok(())
+}
+
 /// Explicit allowlisted operations executable by `ferrohelm-helper`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -206,9 +267,136 @@ pub enum HelperOp {
         #[serde(default)]
         force: bool,
     },
+    PortOwners {
+        port: u16,
+        #[serde(default)]
+        end_port: Option<u16>,
+        proto: FirewallProto,
+    },
+    UnitRead {
+        unit: String,
+    },
+    UnitWrite {
+        unit: String,
+        content: String,
+        #[serde(default)]
+        as_dropin: bool,
+    },
+    UserFs {
+        os_user: String,
+        #[serde(default)]
+        writable: bool,
+        action: UserFsOp,
+    },
+    CronList,
+    CronRead {
+        target: CronTarget,
+    },
+    CronWrite {
+        target: CronTarget,
+        content: String,
+    },
     SelfUpdate {
         tag: String,
     },
+}
+
+/// Validates a non-root local OS username linkable to a FerroHelm account.
+pub fn validate_os_user(user: &str) -> Result<(), &'static str> {
+    if user.is_empty() || user.len() > 32 {
+        return Err("os_user must be 1-32 characters");
+    }
+    let lower = user.to_ascii_lowercase();
+    if matches!(lower.as_str(), "root" | "nobody" | "ferrohelm") {
+        return Err("cannot link root, nobody, or ferrohelm system accounts");
+    }
+    let bytes = user.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return Err("os_user must start with an ASCII letter or '_'");
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("os_user contains disallowed characters");
+    }
+    Ok(())
+}
+
+/// Validates an absolute path for `UserFs` operations (kernel UID/GID enforces real access).
+pub fn validate_user_fs_path(path: &str) -> Result<(), &'static str> {
+    if path.is_empty() || path.contains('\0') || path.contains('\\') {
+        return Err("path contains invalid characters");
+    }
+    if !path.starts_with('/') {
+        return Err("path must be absolute");
+    }
+    if path.split('/').any(|s| s == "..") {
+        return Err("path must not contain '..' traversal");
+    }
+    Ok(())
+}
+
+const B64_STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Zero-dependency standard Base64 encoder (used for binary IPC chunks).
+pub fn b64_encode(data: &[u8]) -> String {
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_STD[((n >> 18) & 63) as usize] as char);
+        out.push(B64_STD[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { B64_STD[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { B64_STD[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Zero-dependency standard Base64 decoder.
+pub fn b64_decode(input: &str) -> Result<Vec<u8>, &'static str> {
+    fn val(b: u8) -> Result<u32, &'static str> {
+        match b {
+            b'A'..=b'Z' => Ok((b - b'A') as u32),
+            b'a'..=b'z' => Ok((b - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((b - b'0' + 52) as u32),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("invalid base64 character"),
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.len() % 4 != 0 {
+        return Err("invalid base64 length");
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for chunk in bytes.chunks(4) {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
+        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? };
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push(((n >> 16) & 0xff) as u8);
+        if chunk[2] != b'=' {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if chunk[3] != b'=' {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
+/// Validates a systemd unit name editable through `UnitRead` / `UnitWrite`.
+pub fn validate_editable_unit_name(unit: &str) -> Result<(), &'static str> {
+    validate_unit_name(unit)?;
+    if unit.ends_with(".service") || unit.ends_with(".timer") || unit.ends_with(".socket") {
+        Ok(())
+    } else {
+        Err("unit must end with .service, .timer, or .socket")
+    }
 }
 
 /// Validates a GitHub release tag for self-update (`beta`, `auto`, or `vX.Y.Z[-pre]`).
@@ -574,5 +762,36 @@ mod tests {
         assert!(validate_release_tag("v1..2").is_err());
         assert!(validate_release_tag("../x").is_err());
         assert!(validate_release_tag("0.2.0").is_err());
+
+        assert!(validate_editable_unit_name("aria2.service").is_ok());
+        assert!(validate_editable_unit_name("backup.timer").is_ok());
+        assert!(validate_editable_unit_name("ferrohelm.socket").is_ok());
+        assert!(validate_editable_unit_name("nginx").is_err());
+        assert!(validate_editable_unit_name("../ssh.service").is_err());
+
+        assert!(validate_os_user("ubuntu").is_ok());
+        assert!(validate_os_user("KarMukil").is_ok());
+        assert!(validate_os_user("kar_mukil-1").is_ok());
+        assert!(validate_os_user("root").is_err());
+        assert!(validate_os_user("Root").is_err());
+        assert!(validate_os_user("nobody").is_err());
+        assert!(validate_os_user("ferrohelm").is_err());
+        assert!(validate_os_user("-bad").is_err());
+        assert!(validate_user_fs_path("/home/ubuntu/notes.txt").is_ok());
+        assert!(validate_user_fs_path("/home/ubuntu/../etc/shadow").is_err());
+        assert!(validate_user_fs_path("relative/path").is_err());
+
+        let sample = b"FerroHelm chunk!\x00\xff\x01";
+        let enc = b64_encode(sample);
+        assert_eq!(b64_decode(&enc).unwrap(), sample);
+
+        assert!(validate_cron_d_name("nightly-backup").is_ok());
+        assert!(validate_cron_d_name("my_job2").is_ok());
+        assert!(validate_cron_d_name(".hidden").is_err());
+        assert!(validate_cron_d_name("a/b").is_err());
+        assert!(validate_cron_d_name("job.bak").is_err());
+        assert!(validate_cron_user("root").is_ok());
+        assert!(validate_cron_user("KarMukil").is_ok());
+        assert!(validate_cron_user("bad;id").is_err());
     }
 }
