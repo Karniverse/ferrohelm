@@ -167,7 +167,11 @@ Clone [templates/module-template/](templates/module-template/) to create a custo
 
 ## Automated Stable Releases
 
-Every push to `main` automatically computes the next SemVer release tag (`v1.0.0` initially, then `patch` / `minor` on `feat:` / `major` on `BREAKING CHANGE:` via Conventional Commits), stamps the version into `Cargo.toml` and all module manifests, builds static `x86_64`/`aarch64` `musl` + Windows binaries, generates `SHA256SUMS.txt` and `index-<os>-<arch>.json` marketplace indexes, and publishes a stable GitHub Release (keeping the latest 10 stable releases).
+Every push to `main` automatically computes the next SemVer release tag (`v1.0.0` initially, then `patch` / `minor` on `feat:` / `major` on `BREAKING CHANGE:` via Conventional Commits), stamps the version into `Cargo.toml` and all module manifests, and publishes **two clean GitHub Releases** (keeping the latest 10 stable + 10 module releases):
+
+- **Main release (`vX.Y.Z`) — 8 files only:** static `x86_64`/`aarch64` `musl` `.tar.gz`, Windows `x86_64` `.zip`, `index-{linux-x86_64,linux-aarch64,windows-x86_64}.json`, `ferrohelm-official.pub`, and `SHA256SUMS.txt`.
+- **Standalone modules release (`modules-vX.Y.Z`):** all 63 individual `mod-<id>-<target>.tar.gz` bundles (`21 × 3` targets) plus `SHA256SUMS.txt`, referenced directly from `index-*.json`. Marked prerelease with `make_latest: false` so it never collides with core updates.
+- **Direct categorized downloads:** browse core binaries, marketplace indexes, and all 21 standalone `.tar.gz` module bundles at **[ferrohelm.karmukil.in/downloads/](https://ferrohelm.karmukil.in/downloads/)**.
 
 ### Release Signing (Ed25519)
 
@@ -177,7 +181,7 @@ Official module bundles are verified against the pinned Ed25519 public key built
 f7743cde5d11e1f6d28252d69da1ff25a10012b69b2fb99f269a3ec04fd49f19
 ```
 
-To enable automatic signing in CI, add the matching private key hex as the GitHub repository secret **`FERROHELM_SIGNING_KEY`** (`Settings → Secrets and variables → Actions`). When present, `release.yml` signs every standalone `mod-<id>-<target>.tar.gz` with `fh-sign`, populates `"signature"` in `index-*.json`, and attaches `ferrohelm-official.pub` + `.sig` files. If the secret is absent, releases still publish with SHA-256 checksums only.
+To enable automatic signing in CI, add the matching private key hex as the GitHub repository secret **`FERROHELM_SIGNING_KEY`** (`Settings → Secrets and variables → Actions`). When present, `release.yml` signs every standalone `mod-<id>-<target>.tar.gz` with `fh-sign`, embeds `"signature"` directly inside `index-*.json` (no noisy standalone `.sig` clutter on the release page), and attaches `ferrohelm-official.pub`. If the secret is absent, releases still publish with SHA-256 checksums only.
 
 ---
 

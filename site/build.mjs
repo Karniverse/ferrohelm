@@ -484,6 +484,7 @@ function pageShell({ title, description, activeNav, canonicalPath, body, extraMe
         ${navItem('/docs/', 'Docs', 'docs')}
         ${navItem('/docs/architecture/', 'Architecture', 'architecture')}
         ${navItem('/docs/modules/', 'Modules', 'modules')}
+        ${navItem('/downloads/', 'Downloads', 'downloads')}
       </nav>
       <div class="nav-actions">
         <button class="search-btn" id="search-open" type="button" aria-label="Search documentation">
@@ -508,6 +509,7 @@ function pageShell({ title, description, activeNav, canonicalPath, body, extraMe
     <div class="footer-inner">
       <div><strong>FerroHelm</strong> — Dual-licensed under <a href="${REPO_URL}/blob/main/LICENSE.md" target="_blank" rel="noopener noreferrer">MIT OR Apache-2.0</a>.</div>
       <div class="footer-links">
+        <a href="/downloads/">Downloads</a>
         <a href="/readme/">README</a>
         <a href="/docs/architecture/">Architecture</a>
         <a href="/docs/modules/">Modules</a>
@@ -553,9 +555,12 @@ function buildLandingPage() {
             FerroHelm is an ultra-lightweight, modular server dashboard built for low-RAM homelabs, single-board computers (<code>aarch64</code>), VPS nodes, and Windows servers — without Docker, Node runtimes, or heavy daemons.
           </p>
           <div class="cta-row">
-            <a class="btn primary" href="/docs/">Read Documentation</a>
+            <a class="btn primary" href="/downloads/">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+              Downloads
+            </a>
+            <a class="btn" href="/docs/">Read Documentation</a>
             <a class="btn" href="/readme/">View Full README</a>
-            <a class="btn" href="${REPO_URL}/releases" target="_blank" rel="noopener noreferrer">Releases</a>
           </div>
           <div class="install-box">
             <code id="hero-install"><span class="prompt">$</span>${escapeHtml(INSTALL_CMD)}</code>
@@ -760,6 +765,7 @@ function renderSidebar(activeKey) {
       <div class="sidebar-title">Start</div>
       <nav class="sidebar-nav">
         <a href="/">Landing Page</a>
+        <a href="/downloads/"${activeKey === 'downloads' ? ' class="active"' : ''}>Downloads &amp; Modules</a>
         <a href="/docs/"${activeKey === 'docs' ? ' class="active"' : ''}>Docs Hub</a>
       </nav>
     </div>
@@ -823,6 +829,237 @@ function buildDocPage(page, idx, rendered) {
     canonicalPath: page.url,
     body,
     showMenuBtn: true,
+  });
+}
+
+const MODULE_GROUPS = [
+  {
+    title: 'Core OS Administration',
+    sub: 'System services, disks, networking, firewall, users, packages, timers & power.',
+    ids: ['services', 'storage', 'network', 'firewall', 'users', 'packages', 'scheduler', 'power'],
+  },
+  {
+    title: 'Server & Self-Hosting Stack',
+    sub: 'Reverse proxies, containers, VMs, shares, databases, DNS, mail, backups & apps.',
+    ids: ['web-proxy', 'containers', 'vms', 'shares', 'databases', 'dns', 'mail', 'backups', 'apps'],
+  },
+  {
+    title: 'Observability & Operations',
+    sub: 'History charts, threshold alerts, encrypted tunnels & signed runbooks.',
+    ids: ['metrics-history', 'alerts', 'tunnels', 'scripts'],
+  },
+];
+
+const OFFICIAL_PUBKEY = 'f7743cde5d11e1f6d28252d69da1ff25a10012b69b2fb99f269a3ec04fd49f19';
+
+function loadModuleManifests() {
+  const modsDir = path.join(ROOT, 'modules');
+  const map = new Map();
+  if (!fs.existsSync(modsDir)) return map;
+  for (const entry of fs.readdirSync(modsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith('mod-')) continue;
+    const mfPath = path.join(modsDir, entry.name, 'manifest.json');
+    if (!fs.existsSync(mfPath)) continue;
+    try {
+      const mf = JSON.parse(fs.readFileSync(mfPath, 'utf8'));
+      if (mf && mf.id) map.set(mf.id, mf);
+    } catch (_) {}
+  }
+  return map;
+}
+
+function buildDownloadsPage() {
+  const manifests = loadModuleManifests();
+  const used = new Set();
+  const groups = MODULE_GROUPS.map((g) => {
+    const items = g.ids.map((id) => manifests.get(id)).filter(Boolean);
+    items.forEach((m) => used.add(m.id));
+    return { ...g, items };
+  }).filter((g) => g.items.length);
+
+  const extras = Array.from(manifests.values()).filter((m) => !used.has(m.id)).sort((a, b) => a.id.localeCompare(b.id));
+  if (extras.length) {
+    groups.push({ title: 'Additional Modules', sub: 'Extra external modules in this repository.', items: extras });
+  }
+
+  const totalMods = manifests.size;
+  const idxTargets = [
+    { label: 'Linux x86_64', file: 'index-linux-x86_64.json', target: 'x86_64-unknown-linux-musl', os: 'linux' },
+    { label: 'Linux ARM64', file: 'index-linux-aarch64.json', target: 'aarch64-unknown-linux-musl', os: 'linux' },
+    { label: 'Windows x86_64', file: 'index-windows-x86_64.json', target: 'x86_64-pc-windows-msvc', os: 'windows' },
+  ];
+
+  const body = `
+  <main class="container dl-page" id="downloads-root" data-repo="Karniverse/ferrohelm">
+    <section class="dl-hero">
+      <div class="eyebrow"><span class="pulse-dot"></span><span id="dl-release-badge">Latest stable release &middot; GitHub CDN</span></div>
+      <h1>Downloads &amp; Modules</h1>
+      <p class="hero-lead" style="max-width:68ch;">
+        Grab standalone static core binaries, verify Ed25519 + SHA-256 checksums, or download individual signed <code>.tar.gz</code> module bundles categorized by platform and role.
+      </p>
+      <div class="cta-row" style="margin-bottom:0;">
+        <a class="btn primary" id="dl-main-release-link" href="${REPO_URL}/releases/latest" target="_blank" rel="noopener noreferrer">Latest Core Release &#8599;</a>
+        <a class="btn" id="dl-modules-release-link" href="${REPO_URL}/releases" target="_blank" rel="noopener noreferrer">Standalone Modules Release &#8599;</a>
+        <a class="btn" href="/docs/modules/">Module Reference</a>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2>Core Server Binaries</h2>
+          <p class="section-sub">Every archive bundles <code>ferrohelm</code>, <code>fh-sign</code>, <code>ferrohelm-helper</code> (Linux), and all ${totalMods} external modules (0 MB idle until opened).</p>
+        </div>
+      </div>
+      <div class="dl-core-grid">
+        <article class="dl-card">
+          <div class="dl-card-head">
+            <div>
+              <span class="dl-pill">Linux &middot; x86_64</span>
+              <h3>Static musl Archive</h3>
+            </div>
+            <span class="dl-size mono" data-core-size="x86_64-unknown-linux-musl">~1.8 MB core</span>
+          </div>
+          <p class="dl-desc">VPS nodes, Debian/Ubuntu/Alpine servers, homelab PCs &amp; laptops. Zero glibc runtime dependency.</p>
+          <div class="dl-actions">
+            <a class="btn primary dl-btn" data-core-link="x86_64-unknown-linux-musl" href="${REPO_URL}/releases/latest" target="_blank" rel="noopener noreferrer">Download .tar.gz</a>
+          </div>
+          <div class="dl-cmd-wrap">
+            <code>${escapeHtml(INSTALL_CMD)}</code>
+            <button class="copy-btn" type="button" data-copy-text="${escapeHtml(INSTALL_CMD)}">Copy</button>
+          </div>
+        </article>
+
+        <article class="dl-card">
+          <div class="dl-card-head">
+            <div>
+              <span class="dl-pill">Linux &middot; ARM64</span>
+              <h3>aarch64 musl Archive</h3>
+            </div>
+            <span class="dl-size mono" data-core-size="aarch64-unknown-linux-musl">~1.6 MB core</span>
+          </div>
+          <p class="dl-desc">Orange Pi Zero 2W, Raspberry Pi 3/4/5, Armbian &amp; ARM cloud instances. Hardened <code>systemd</code> socket activation.</p>
+          <div class="dl-actions">
+            <a class="btn primary dl-btn" data-core-link="aarch64-unknown-linux-musl" href="${REPO_URL}/releases/latest" target="_blank" rel="noopener noreferrer">Download .tar.gz</a>
+          </div>
+          <div class="dl-cmd-wrap">
+            <code>${escapeHtml(INSTALL_CMD + ' -s -- --modules all')}</code>
+            <button class="copy-btn" type="button" data-copy-text="${escapeHtml(INSTALL_CMD + ' -s -- --modules all')}">Copy</button>
+          </div>
+        </article>
+
+        <article class="dl-card">
+          <div class="dl-card-head">
+            <div>
+              <span class="dl-pill">Windows &middot; x86_64</span>
+              <h3>Native MSVC Zip</h3>
+            </div>
+            <span class="dl-size mono" data-core-size="x86_64-pc-windows-msvc">~1.5 MB core</span>
+          </div>
+          <p class="dl-desc">Windows 10/11 &amp; Windows Server. Includes ConPTY terminal, SCM services, Task Scheduler &amp; Event Log.</p>
+          <div class="dl-actions">
+            <a class="btn primary dl-btn" data-core-link="x86_64-pc-windows-msvc" href="${REPO_URL}/releases/latest" target="_blank" rel="noopener noreferrer">Download .zip</a>
+          </div>
+          <div class="dl-cmd-wrap">
+            <code>.\\ferrohelm.exe --bind 127.0.0.1:9090</code>
+            <button class="copy-btn" type="button" data-copy-text=".\\ferrohelm.exe --bind 127.0.0.1:9090">Copy</button>
+          </div>
+        </article>
+      </div>
+
+      <div class="dl-verify-strip">
+        <div class="dl-verify-links">
+          <a class="btn" id="dl-sha-link" href="${REPO_URL}/releases/latest/download/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer">SHA256SUMS.txt</a>
+          <a class="btn" id="dl-pub-link" href="${REPO_URL}/releases/latest/download/ferrohelm-official.pub" target="_blank" rel="noopener noreferrer">ferrohelm-official.pub</a>
+        </div>
+        <div class="dl-fp">
+          <span class="label">Pinned Ed25519 pubkey</span>
+          <code class="mono">${OFFICIAL_PUBKEY}</code>
+          <button class="copy-btn" type="button" data-copy-text="${OFFICIAL_PUBKEY}">Copy</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div>
+          <h2>Marketplace Registry Indexes</h2>
+          <p class="section-sub">Permanent URLs pointing to the latest stable signed module catalog (Ed25519 signatures embedded inline inside each JSON file).</p>
+        </div>
+      </div>
+      <div class="dl-index-list">
+        ${idxTargets.map((t) => {
+          const url = `${REPO_URL}/releases/latest/download/${t.file}`;
+          return `<div class="dl-index-row">
+            <span class="dl-index-label">${escapeHtml(t.label)}</span>
+            <code class="mono dl-index-url">${escapeHtml(url)}</code>
+            <div class="dl-index-actions">
+              <button class="copy-btn" type="button" data-copy-text="${escapeHtml(url)}">Copy</button>
+              <a class="btn sm-site" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">JSON &#8599;</a>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head dl-mods-head">
+        <div>
+          <h2>Standalone External Modules (${totalMods})</h2>
+          <p class="section-sub">Install via <strong>Modules / Updates</strong> inside FerroHelm, <code>install.sh --modules id1,id2</code>, or download a single <code>.tar.gz</code> below and drag-and-drop it into the dashboard. Main releases stay clean (8 files) while module archives live on the companion <code>modules-v*</code> release.</p>
+        </div>
+      </div>
+
+      <div class="dl-toolbar">
+        <div class="dl-target-pills" role="tablist" aria-label="Target platform">
+          ${idxTargets.map((t, i) =>
+            `<button type="button" class="dl-target-pill${i === 0 ? ' active' : ''}" data-dl-target="${escapeHtml(t.target)}" data-dl-os="${escapeHtml(t.os)}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}">${escapeHtml(t.label)}</button>`
+          ).join('')}
+        </div>
+        <input class="dl-filter" id="dl-mod-filter" type="search" placeholder="Filter ${totalMods} modules…" aria-label="Filter downloadable modules" autocomplete="off" />
+        <span class="dl-status mono" id="dl-mods-status">Select a module or browse release</span>
+      </div>
+
+      ${groups.map((g) => `
+        <div class="dl-mod-group" data-mod-group>
+          <div class="dl-group-head">
+            <h3>${escapeHtml(g.title)} <span class="dl-count mono">${g.items.length}</span></h3>
+            <p>${escapeHtml(g.sub)}</p>
+          </div>
+          <div class="dl-mod-grid">
+            ${g.items.map((m) => {
+              const osList = Array.isArray(m.os) ? m.os : ['linux'];
+              const searchBlob = `${m.id} ${m.name} ${m.description || ''} ${g.title}`.toLowerCase();
+              return `<article class="dl-mod-card" data-mod-card data-mod-id="${escapeHtml(m.id)}" data-mod-os="${escapeHtml(osList.join(','))}" data-mod-search="${escapeHtml(searchBlob)}">
+                <div class="dl-mod-top">
+                  <div>
+                    <strong>${escapeHtml(m.name)}</strong>
+                    <code class="dl-mod-id">${escapeHtml(m.id)}</code>
+                  </div>
+                  <div class="dl-mod-badges">
+                    ${osList.map((o) => `<span class="dl-os-badge">${escapeHtml(o)}</span>`).join('')}
+                    <span class="dl-os-badge ok">0 MB idle</span>
+                  </div>
+                </div>
+                <p>${escapeHtml(m.description || '')}</p>
+                <div class="dl-mod-foot">
+                  <span class="dl-size mono" data-mod-size="${escapeHtml(m.id)}">standalone .tar.gz</span>
+                  <a class="btn sm-site" data-mod-dl="${escapeHtml(m.id)}" href="${REPO_URL}/releases" target="_blank" rel="noopener noreferrer">Download .tar.gz</a>
+                </div>
+              </article>`;
+            }).join('')}
+          </div>
+        </div>
+      `).join('')}
+    </section>
+  </main>`;
+
+  return pageShell({
+    title: 'Downloads & Modules — FerroHelm',
+    description: `Direct binary downloads for Linux x86_64, Linux ARM64 (aarch64), and Windows x86_64, plus all ${totalMods} categorized standalone signed .tar.gz modules.`,
+    activeNav: 'downloads',
+    canonicalPath: '/downloads/',
+    body,
   });
 }
 
@@ -907,9 +1144,17 @@ function main() {
       url: '/',
       text: 'Ultra-lightweight modular server dashboard in Rust and Svelte 5. 1.6-1.8 MB static musl binary, 0-5.3 MB idle RAM, 7 core and 21 signed downloadable modules. One-liner Linux installer.',
     },
+    {
+      page: 'Downloads',
+      title: 'Direct Binary Downloads & Standalone Modules',
+      section: 'Downloads',
+      url: '/downloads/',
+      text: 'Direct downloads for Linux x86_64 static musl tar.gz, Linux aarch64 ARM64 musl tar.gz, Windows x86_64 zip, SHA256SUMS.txt, ferrohelm-official.pub, index-linux-x86_64.json, and all 21 categorized standalone .tar.gz module bundles.',
+    },
   ];
 
   writeOut('index.html', buildLandingPage());
+  writeOut('downloads/index.html', buildDownloadsPage());
   writeOut('docs/index.html', buildDocsHub());
 
   DOC_PAGES.forEach((page, idx) => {
@@ -922,7 +1167,7 @@ function main() {
   writeOut('search-index.json', JSON.stringify(searchIndex));
   writeOut('404.html', build404());
 
-  const routes = ['/', '/docs/', ...DOC_PAGES.map((p) => p.url)];
+  const routes = ['/', '/downloads/', '/docs/', ...DOC_PAGES.map((p) => p.url)];
   if (SITE_URL) {
     const urls = routes.map((r) => `  <url><loc>${escapeHtml(SITE_URL + r)}</loc></url>`).join('\n');
     writeOut('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);

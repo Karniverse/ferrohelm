@@ -28,6 +28,15 @@ Shipped inside `ferrohelm-core` by default; toggleable at compile time via `--no
 
 Compiled as standalone static micro-binaries (`ferrohelm-mod-<id>`) + lazy-loaded UI chunk (`ui.js`). Spawned on demand and stopped after idle timeout (**0 MB idle RAM**).
 
+> **Direct Downloads & Installation:**
+> - **Web catalog:** [ferrohelm.karmukil.in/downloads/](https://ferrohelm.karmukil.in/downloads/) — categorized direct binary & standalone `.tar.gz` downloads by platform (`linux-x86_64`, `linux-aarch64`, `windows-x86_64`).
+> - **Marketplace indexes (always latest stable):**
+>   - `https://github.com/Karniverse/ferrohelm/releases/latest/download/index-linux-x86_64.json`
+>   - `https://github.com/Karniverse/ferrohelm/releases/latest/download/index-linux-aarch64.json`
+>   - `https://github.com/Karniverse/ferrohelm/releases/latest/download/index-windows-x86_64.json`
+> - **Standalone `.tar.gz` bundles:** published on companion `modules-vX.Y.Z` GitHub Releases (keeping main `vX.Y.Z` releases clean at 8 files); Ed25519 signatures are embedded directly in `index-*.json`.
+> - **Install options:** 1-click inside **Modules / Updates**, `install.sh --modules all` (or `id1,id2`), or manual `.tar.gz` upload/drag-and-drop.
+
 ### Core OS Administration
 
 | ID | Platforms | Key Capabilities | Scope |

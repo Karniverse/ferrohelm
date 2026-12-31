@@ -193,4 +193,158 @@
     }, { rootMargin: '-80px 0px -70% 0px', threshold: 0 });
     heads.forEach((h) => obs.observe(h));
   }
+
+  // Downloads page: hydrate exact release tags, file sizes, and standalone module URLs from GitHub API
+  const dlRoot = document.getElementById('downloads-root');
+  if (dlRoot) {
+    const repo = dlRoot.getAttribute('data-repo') || 'Karniverse/ferrohelm';
+    const badgeEl = document.getElementById('dl-release-badge');
+    const mainRelEl = document.getElementById('dl-main-release-link');
+    const modsRelEl = document.getElementById('dl-modules-release-link');
+    const statusEl = document.getElementById('dl-mods-status');
+    const filterEl = document.getElementById('dl-mod-filter');
+    const pillBtns = Array.from(dlRoot.querySelectorAll('[data-dl-target]'));
+    const modCards = Array.from(dlRoot.querySelectorAll('[data-mod-card]'));
+    const modGroups = Array.from(dlRoot.querySelectorAll('[data-mod-group]'));
+
+    let currentTarget = pillBtns[0]?.getAttribute('data-dl-target') || 'x86_64-unknown-linux-musl';
+    let currentOs = pillBtns[0]?.getAttribute('data-dl-os') || 'linux';
+    let modAssetMap = new Map(); // filename -> { url, size }
+    let fallbackRelUrl = `https://github.com/${repo}/releases/latest`;
+    let hydrated = false;
+
+    function fmtBytes(n) {
+      if (!n || n <= 0) return '';
+      if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+      return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function applyFilterAndTarget() {
+      const q = (filterEl?.value || '').trim().toLowerCase();
+      let visible = 0;
+      for (const card of modCards) {
+        const id = card.getAttribute('data-mod-id');
+        const supported = (card.getAttribute('data-mod-os') || '').split(',').map((s) => s.trim());
+        const blob = card.getAttribute('data-mod-search') || '';
+        const matchText = !q || blob.includes(q);
+        card.style.display = matchText ? '' : 'none';
+        if (matchText) visible += 1;
+
+        const isSupported = supported.includes(currentOs);
+        card.classList.toggle('dl-unsupported', !isSupported);
+        const btn = card.querySelector('[data-mod-dl]');
+        const szEl = card.querySelector('[data-mod-size]');
+        if (!btn || !szEl) continue;
+
+        if (!isSupported) {
+          btn.setAttribute('aria-disabled', 'true');
+          btn.classList.add('is-disabled');
+          btn.removeAttribute('href');
+          btn.textContent = `${supported.join(' / ')} only`;
+          szEl.textContent = `Not built for ${currentOs}`;
+        } else {
+          btn.removeAttribute('aria-disabled');
+          btn.classList.remove('is-disabled');
+          const fname = `mod-${id}-${currentTarget}.tar.gz`;
+          const hit = modAssetMap.get(fname);
+          btn.setAttribute('href', hit ? hit.url : fallbackRelUrl);
+          btn.textContent = 'Download .tar.gz';
+          szEl.textContent = hit ? `${fmtBytes(hit.size)} · signed` : (hydrated ? 'See release page' : 'standalone .tar.gz');
+        }
+      }
+      for (const g of modGroups) {
+        const anyVis = Array.from(g.querySelectorAll('[data-mod-card]')).some((c) => c.style.display !== 'none');
+        g.style.display = anyVis ? '' : 'none';
+      }
+      if (statusEl) {
+        statusEl.textContent = hydrated
+          ? `${visible} shown · ${currentTarget}`
+          : `${visible} modules · ${currentTarget}`;
+      }
+    }
+
+    pillBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pillBtns.forEach((b) => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
+        btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
+        currentTarget = btn.getAttribute('data-dl-target') || currentTarget;
+        currentOs = btn.getAttribute('data-dl-os') || currentOs;
+        applyFilterAndTarget();
+      });
+    });
+
+    if (filterEl) filterEl.addEventListener('input', applyFilterAndTarget);
+    applyFilterAndTarget();
+
+    (async () => {
+      try {
+        const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (!r.ok) return;
+        const rel = await r.json();
+        const tag = rel.tag_name || '';
+        const pubDate = rel.published_at ? rel.published_at.slice(0, 10) : '';
+        if (badgeEl && tag) badgeEl.textContent = `Latest stable · ${tag}${pubDate ? ` · ${pubDate}` : ''}`;
+        if (mainRelEl && rel.html_url) {
+          mainRelEl.href = rel.html_url;
+          mainRelEl.textContent = `${tag} Release ↗`;
+          fallbackRelUrl = rel.html_url;
+        }
+
+        const coreAssets = Array.isArray(rel.assets) ? rel.assets : [];
+        for (const a of coreAssets) {
+          if (a.name.startsWith('ferrohelm-') && (a.name.endsWith('.tar.gz') || a.name.endsWith('.zip'))) {
+            for (const target of ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl', 'x86_64-pc-windows-msvc']) {
+              if (a.name.includes(target)) {
+                const link = dlRoot.querySelector(`[data-core-link="${target}"]`);
+                const sz = dlRoot.querySelector(`[data-core-size="${target}"]`);
+                if (link) {
+                  link.href = a.browser_download_url;
+                  link.textContent = `Download ${a.name.endsWith('.zip') ? '.zip' : '.tar.gz'} (${tag})`;
+                }
+                if (sz) sz.textContent = `${fmtBytes(a.size)} bundle`;
+              }
+            }
+          }
+          if (a.name.startsWith('mod-') && a.name.endsWith('.tar.gz')) {
+            modAssetMap.set(a.name, { url: a.browser_download_url, size: a.size });
+          }
+        }
+
+        // Prefer companion modules-<tag> release (v1.0.1+) when main release doesn't inline mod-*.tar.gz (zero extra 404 on v1.0.0).
+        if (tag && modAssetMap.size === 0) {
+          try {
+            const mr = await fetch(`https://api.github.com/repos/${repo}/releases/tags/modules-${encodeURIComponent(tag)}`, {
+              headers: { Accept: 'application/vnd.github+json' },
+            });
+            if (mr.ok) {
+              const mrel = await mr.json();
+              if (modsRelEl && mrel.html_url) {
+                modsRelEl.href = mrel.html_url;
+                modsRelEl.textContent = `modules-${tag} Release ↗`;
+                fallbackRelUrl = mrel.html_url;
+              }
+              const mAssets = Array.isArray(mrel.assets) ? mrel.assets : [];
+              if (mAssets.length) {
+                modAssetMap = new Map();
+                for (const a of mAssets) {
+                  if (a.name.startsWith('mod-') && a.name.endsWith('.tar.gz')) {
+                    modAssetMap.set(a.name, { url: a.browser_download_url, size: a.size });
+                  }
+                }
+              }
+            }
+          } catch (_) {}
+        }
+
+        hydrated = true;
+        applyFilterAndTarget();
+      } catch (_) {}
+    })();
+  }
 })();

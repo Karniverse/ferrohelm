@@ -34,6 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.info.outputs.tag }}
+      modules_tag: ${{ steps.info.outputs.modules_tag }}
       version: ${{ steps.info.outputs.version }}
       name: ${{ steps.info.outputs.name }}
       prerelease: ${{ steps.info.outputs.prerelease }}
@@ -94,15 +95,17 @@ jobs:
           fi
 
           NAME="FerroHelm $TAG"
+          MODULES_TAG="modules-${TAG}"
           {
             echo "tag=$TAG"
+            echo "modules_tag=$MODULES_TAG"
             echo "version=$VERSION"
             echo "name=$NAME"
             echo "prerelease=$PRERELEASE"
             echo "make_latest=$MAKE_LATEST"
             echo "create_tag=$CREATE_TAG"
           } >> "$GITHUB_OUTPUT"
-          echo "Resolved release: $TAG (version=$VERSION, prerelease=$PRERELEASE)"
+          echo "Resolved release: $TAG (modules=$MODULES_TAG, version=$VERSION, prerelease=$PRERELEASE)"
 
   ui:
     name: Build Svelte 5 UI
@@ -283,15 +286,18 @@ jobs:
       - name: Generate SHA256SUMS.txt, sign modules (if secret set) & build index-*.json
         env:
           TAG: ${{ needs.meta.outputs.tag }}
+          MODULES_TAG: ${{ needs.meta.outputs.modules_tag }}
           REPO: ${{ github.repository }}
           FERROHELM_SIGNING_KEY: ${{ secrets.FERROHELM_SIGNING_KEY }}
         run: |
           cd artifacts
-          # download-artifact with merge-multiple preserves release/standalone/; flatten so URLs & glob match root.
+          # download-artifact with merge-multiple preserves release/standalone/; move to modules/ so main release stays clean (8 assets).
+          mkdir -p modules
           if [[ -d standalone ]]; then
-            mv standalone/*.tar.gz .
+            mv standalone/*.tar.gz modules/
             rmdir standalone || true
           fi
+          mv mod-*.tar.gz modules/ 2>/dev/null || true
           if [[ -n "${FERROHELM_SIGNING_KEY:-}" ]]; then
             MAIN_TAR="ferrohelm-${TAG}-x86_64-unknown-linux-musl.tar.gz"
             tar -xzOf "$MAIN_TAR" "ferrohelm-${TAG}-x86_64-unknown-linux-musl/fh-sign" > /tmp/fh-sign
@@ -301,15 +307,14 @@ jobs:
           else
             echo "::notice::FERROHELM_SIGNING_KEY secret is not set; publishing SHA-256-only index-*.json"
           fi
-          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
           python3 - <<'PY'
           import hashlib, json, os, subprocess, sys, tarfile
           from pathlib import Path
 
-          tag = os.environ["TAG"]
+          modules_tag = os.environ["MODULES_TAG"]
           repo = os.environ["REPO"]
           signing = bool(os.environ.get("FERROHELM_SIGNING_KEY", "").strip())
-          base = f"https://github.com/{repo}/releases/download/{tag}"
+          base = f"https://github.com/{repo}/releases/download/{modules_tag}"
 
           targets = [
               ("linux", "x86_64", "x86_64-unknown-linux-musl"),
@@ -318,7 +323,7 @@ jobs:
           ]
           for os_name, arch_name, target in targets:
               entries = []
-              for f in sorted(Path(".").glob(f"mod-*-{target}.tar.gz")):
+              for f in sorted(Path("modules").glob(f"mod-*-{target}.tar.gz")):
                   data = f.read_bytes()
                   sha = hashlib.sha256(data).hexdigest()
                   sig = ""
@@ -349,9 +354,29 @@ jobs:
               idx_path = Path(f"index-{os_name}-{arch_name}.json")
               idx_path.write_text(json.dumps({"schema_version": 1, "modules": entries}, indent=2), encoding="utf-8")
               mode = "signed" if signing else "sha256-only"
-              print(f"Wrote {idx_path} ({len(entries)} modules, {mode})")
+              print(f"Wrote {idx_path} ({len(entries)} modules -> {modules_tag}, {mode})")
           PY
           rm -f /tmp/fh-sign
+          sha256sum ferrohelm-*.tar.gz ferrohelm-*.zip index-*.json ferrohelm-official.pub > SHA256SUMS.txt 2>/dev/null || sha256sum ferrohelm-*.tar.gz ferrohelm-*.zip index-*.json > SHA256SUMS.txt
+          (cd modules && sha256sum mod-*.tar.gz > SHA256SUMS.txt)
+      - name: Publish Standalone Modules Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.modules_tag }}
+          name: "FerroHelm Modules ${{ needs.meta.outputs.tag }}"
+          prerelease: true
+          make_latest: false
+          generate_release_notes: false
+          body: |
+            Standalone signed `.tar.gz` external module bundles for **FerroHelm ${{ needs.meta.outputs.tag }}** (`21` modules × `3` targets).
+
+            - **Recommended:** install or update in one click from **Modules** / **Updates** inside FerroHelm, or browse categorized downloads at https://ferrohelm.karmukil.in/downloads/
+            - **Signatures:** Ed25519 signatures are embedded directly inside `index-{linux-x86_64,linux-aarch64,windows-x86_64}.json` on the main [`${{ needs.meta.outputs.tag }}`](https://github.com/${{ github.repository }}/releases/tag/${{ needs.meta.outputs.tag }}) release.
+            - **Core binaries:** see [`${{ needs.meta.outputs.tag }}`](https://github.com/${{ github.repository }}/releases/tag/${{ needs.meta.outputs.tag }}).
+          fail_on_unmatched_files: false
+          files: |
+            artifacts/modules/mod-*.tar.gz
+            artifacts/modules/SHA256SUMS.txt
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -360,11 +385,15 @@ jobs:
           prerelease: ${{ needs.meta.outputs.prerelease == 'true' }}
           make_latest: ${{ needs.meta.outputs.make_latest }}
           generate_release_notes: true
+          body: |
+            **Direct Downloads & Categorized Module Catalog:** https://ferrohelm.karmukil.in/downloads/
+            **Standalone Module Bundles (63 `.tar.gz`):** [`${{ needs.meta.outputs.modules_tag }}`](https://github.com/${{ github.repository }}/releases/tag/${{ needs.meta.outputs.modules_tag }}) *(signatures embedded in `index-*.json`)*
+
+            ---
           fail_on_unmatched_files: false
           files: |
-            artifacts/*.tar.gz
-            artifacts/*.zip
-            artifacts/*.sig
+            artifacts/ferrohelm-*.tar.gz
+            artifacts/ferrohelm-*.zip
             artifacts/ferrohelm-official.pub
             artifacts/index-*.json
             artifacts/SHA256SUMS.txt
@@ -385,24 +414,32 @@ jobs:
           )
           releases = json.loads(raw)
 
-          # Separate rolling `beta`, versioned prereleases, and stable releases.
+          # Separate rolling `beta`/`modules-beta`, standalone `modules-v*`, versioned prereleases, and stable releases.
           stable = [
               r for r in releases
-              if not r["isDraft"] and not r["isPrerelease"] and r["tagName"] != "beta"
+              if not r["isDraft"] and not r["isPrerelease"]
+              and r["tagName"] != "beta" and not r["tagName"].startswith("modules-")
+          ]
+          modules_rel = [
+              r for r in releases
+              if not r["isDraft"] and r["tagName"].startswith("modules-") and r["tagName"] != "modules-beta"
           ]
           prereleases = [
               r for r in releases
-              if not r["isDraft"] and r["isPrerelease"] and r["tagName"] != "beta"
+              if not r["isDraft"] and r["isPrerelease"]
+              and r["tagName"] != "beta" and not r["tagName"].startswith("modules-")
           ]
 
           stable.sort(key=lambda r: r["publishedAt"] or "", reverse=True)
+          modules_rel.sort(key=lambda r: r["publishedAt"] or "", reverse=True)
           prereleases.sort(key=lambda r: r["publishedAt"] or "", reverse=True)
 
           to_delete = [r for r in stable[keep_stable:] if not r.get("isLatest")]
+          to_delete += modules_rel[keep_stable:]
           to_delete += prereleases[keep_pre:]
 
           if not to_delete:
-              print(f"Nothing to prune (stable={len(stable)}/{keep_stable}, prerelease={len(prereleases)}/{keep_pre}).")
+              print(f"Nothing to prune (stable={len(stable)}/{keep_stable}, modules={len(modules_rel)}/{keep_stable}, prerelease={len(prereleases)}/{keep_pre}).")
           for r in to_delete:
               tag = r["tagName"]
               print(f"Deleting old release: {tag} (prerelease={r['isPrerelease']}, published={r['publishedAt']})")

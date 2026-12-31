@@ -7,6 +7,8 @@ export function mount(container, ctx) {
   let pid = null;
   let query = '';
   let stateFilter = 'all';
+  let sortKey = 'name'; // 'name' | 'state'
+  let sortDir = 1; // 1 = asc, -1 = desc
   let error = '';
   let notice = '';
   let pendingAction = null; // { name, action }
@@ -28,9 +30,21 @@ export function mount(container, ctx) {
     return '';
   }
 
+  function stateRank(s) {
+    const sub = (s.sub_state || s.state || '').toLowerCase();
+    const st = (s.state || '').toLowerCase();
+    if (st === 'failed' || sub === 'failed') return 0;
+    if (sub === 'running') return 1;
+    if (st === 'active' && sub !== 'exited') return 2;
+    if (st === 'activating' || st === 'reloading' || st === 'deactivating') return 3;
+    if (sub === 'exited') return 4;
+    if (st === 'inactive' || sub === 'dead' || sub === 'stopped') return 5;
+    return 6;
+  }
+
   function filtered() {
     const q = query.trim().toLowerCase();
-    return services.filter((s) => {
+    const list = services.filter((s) => {
       if (stateFilter === 'active' && s.state !== 'active') return false;
       if (stateFilter === 'inactive' && s.state === 'active') return false;
       if (!q) return true;
@@ -39,6 +53,28 @@ export function mount(container, ctx) {
         (s.display_name || '').toLowerCase().includes(q)
       );
     });
+    list.sort((a, b) => {
+      if (sortKey === 'state') {
+        const ra = stateRank(a);
+        const rb = stateRank(b);
+        if (ra !== rb) return (ra - rb) * sortDir;
+        const sa = (a.sub_state || a.state || '').toLowerCase();
+        const sb = (b.sub_state || b.state || '').toLowerCase();
+        if (sa !== sb) return sa.localeCompare(sb) * sortDir;
+      }
+      return (a.name || '').toLowerCase().localeCompare((b.name || '').toLowerCase()) * (sortKey === 'name' ? sortDir : 1);
+    });
+    return list;
+  }
+
+  function sortGlyph(key) {
+    if (sortKey !== key) return ' <span style="opacity:0.35;font-size:10px;">⇅</span>';
+    return sortDir === 1 ? ' <span style="color:var(--accent);font-size:10px;">▲</span>' : ' <span style="color:var(--accent);font-size:10px;">▼</span>';
+  }
+
+  function ariaSort(key) {
+    if (sortKey !== key) return 'none';
+    return sortDir === 1 ? 'ascending' : 'descending';
   }
 
   function render() {
@@ -109,8 +145,8 @@ export function mount(container, ctx) {
         <table>
           <thead>
             <tr>
-              <th>Service</th>
-              <th style="width: 92px;">State</th>
+              <th class="sortable" data-sort="name" aria-sort="${ariaSort('name')}" style="cursor: pointer; user-select: none; white-space: nowrap;" title="Sort by service name">Service${sortGlyph('name')}</th>
+              <th class="sortable" data-sort="state" aria-sort="${ariaSort('state')}" style="width: 102px; cursor: pointer; user-select: none; white-space: nowrap;" title="Sort by state (failed → running → exited → dead)">State${sortGlyph('state')}</th>
               <th style="width: 82px;">Start</th>
               <th style="width: 240px; white-space: nowrap;">Control</th>
             </tr>
@@ -176,6 +212,18 @@ export function mount(container, ctx) {
       render();
     });
     container.querySelector('[data-refresh]')?.addEventListener('click', load);
+    container.querySelectorAll('[data-sort]').forEach((th) => {
+      th.addEventListener('click', () => {
+        const key = th.dataset.sort;
+        if (sortKey === key) {
+          sortDir = -sortDir;
+        } else {
+          sortKey = key;
+          sortDir = 1;
+        }
+        render();
+      });
+    });
     container.querySelectorAll('[data-act]').forEach((btn) => {
       btn.addEventListener('click', () => {
         pendingAction = { name: btn.dataset.name, action: btn.dataset.act };

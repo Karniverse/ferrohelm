@@ -336,96 +336,119 @@ export function mount(container, ctx) {
                 </form>
               </div>
 
-              <div class="card">
-                <div class="card-head">
-                  <span class="card-label">UFW Rules</span>
-                  <span class="badge mono">${rules.length}</span>
+              <style>
+                @media (max-width: 980px) {
+                  .fh-fw-split {
+                    grid-template-columns: minmax(0, 1fr) !important;
+                  }
+                }
+              </style>
+              <div class="fh-fw-split" style="display:grid;gap:12px;grid-template-columns:${selectedRule ? 'minmax(0,1fr) 360px' : 'minmax(0,1fr)'};align-items:start;">
+                <div class="card" style="min-width:0;">
+                  <div class="card-head">
+                    <span class="card-label">UFW Rules</span>
+                    <span class="badge mono">${rules.length}</span>
+                  </div>
+                  <div class="table-wrap" style="max-height:calc(100vh - 300px);overflow:auto;">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th style="width:46px;">#</th>
+                          <th>To / Port</th>
+                          <th style="width:102px;">Action</th>
+                          <th>From</th>
+                          <th style="width:48px;">v6</th>
+                          <th>Comment</th>
+                          <th style="width:74px;">Delete</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${
+                          rules.length
+                            ? rules
+                                .map(
+                                  (r) => `<tr data-rule-row="${esc(r.num)}" style="cursor:pointer;${selectedRule?.num === r.num ? 'background:var(--accent-soft, rgba(224,122,63,0.12));' : ''}" title="Click to inspect which process is listening on this port">
+                                    <td class="mono" style="color:var(--text-muted);">${esc(r.num)}</td>
+                                    <td class="mono">${esc(r.to)}</td>
+                                    <td><span class="badge ${actionBadgeClass(r.action)}">${esc(r.action || '—')}</span></td>
+                                    <td class="mono">${esc(r.from || 'Anywhere')}</td>
+                                    <td>${r.v6 ? '<span class="badge info">v6</span>' : '<span style="color:var(--text-dim);">—</span>'}</td>
+                                    <td style="font-size:12px;color:var(--text-muted);">${esc(r.comment || '')}</td>
+                                    <td>
+                                      <button type="button" class="btn danger sm" data-del-num="${esc(r.num)}" ${!canMutate ? 'disabled' : ''} title="${esc(lockReason || `Delete rule #${r.num}`)}">Delete</button>
+                                    </td>
+                                  </tr>`,
+                                )
+                                .join('')
+                            : `<tr><td colspan="7" class="empty">${
+                                !data.ufw_installed
+                                  ? 'UFW is not installed on this host. Switch to the Raw Ruleset tab to inspect nftables.'
+                                  : data.active
+                                    ? 'No numbered UFW rules configured.'
+                                    : 'UFW is inactive or has no numbered rules.'
+                              }</td></tr>`
+                        }
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-                <div class="table-wrap" style="max-height:calc(100vh - 360px);overflow-y:auto;">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th style="width:52px;">#</th>
-                        <th>To / Port</th>
-                        <th style="width:110px;">Action</th>
-                        <th>From</th>
-                        <th style="width:56px;">v6</th>
-                        <th>Comment</th>
-                        <th style="width:82px;">Delete</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      ${
-                        rules.length
-                          ? rules
-                              .map(
-                                (r) => `<tr data-rule-row="${esc(r.num)}" style="cursor:pointer;${selectedRule?.num === r.num ? 'background:var(--accent-soft, rgba(224,122,63,0.12));' : ''}" title="Click to inspect which process is listening on this port">
-                                  <td class="mono" style="color:var(--text-muted);">${esc(r.num)}</td>
-                                  <td class="mono">${esc(r.to)}</td>
-                                  <td><span class="badge ${actionBadgeClass(r.action)}">${esc(r.action || '—')}</span></td>
-                                  <td class="mono">${esc(r.from || 'Anywhere')}</td>
-                                  <td>${r.v6 ? '<span class="badge info">v6</span>' : '<span style="color:var(--text-dim);">—</span>'}</td>
-                                  <td style="font-size:12px;color:var(--text-muted);">${esc(r.comment || '')}</td>
-                                  <td>
-                                    <button type="button" class="btn danger sm" data-del-num="${esc(r.num)}" ${!canMutate ? 'disabled' : ''} title="${esc(lockReason || `Delete rule #${r.num}`)}">Delete</button>
-                                  </td>
-                                </tr>`,
-                              )
-                              .join('')
-                          : `<tr><td colspan="7" class="empty">${
-                              !data.ufw_installed
-                                ? 'UFW is not installed on this host. Switch to the Raw Ruleset tab to inspect nftables.'
-                                : data.active
-                                  ? 'No numbered UFW rules configured.'
-                                  : 'UFW is inactive or has no numbered rules.'
-                            }</td></tr>`
-                      }
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-              ${
-                selectedRule
-                  ? `<div class="card" style="margin-top:12px;padding:12px 14px;">
-                      <div class="card-head" style="margin-bottom:8px;">
-                        <span class="card-label">Rule #${esc(selectedRule.num)} · ${esc(selectedRule.to)} (${esc(selectedRule.action)})</span>
-                        <button type="button" class="btn ghost sm" data-close-port>Close</button>
-                      </div>
-                      <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px;" class="mono">
-                        From: ${esc(selectedRule.from || 'Anywhere')}${selectedRule.comment ? ` · ${esc(selectedRule.comment)}` : ''}
-                      </div>
-                      ${
-                        portLoading
-                          ? '<div class="mono" style="font-size:12px;color:var(--text-muted);">Looking up active listening processes…</div>'
-                          : portErr
-                            ? `<div class="alert err">${esc(portErr)}</div>`
-                            : portInfo?.note
-                              ? `<div style="font-size:12.5px;color:var(--text-muted);">${esc(portInfo.note)}</div>`
-                              : portInfo?.warning
-                                ? `<div class="alert warn">${esc(portInfo.warning)}</div>`
-                                : (portInfo?.owners || []).length
-                                  ? `<div style="display:flex;flex-direction:column;gap:8px;">
-                                      ${portInfo.owners.map((o) => `
-                                        <div style="background:var(--surface-elev);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;">
-                                          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                            <span class="badge ok mono">${esc(o.proto)} ${esc(o.addr)}:${esc(o.port)}</span>
-                                            <strong class="mono">${esc(o.process || 'unknown')}</strong>
-                                            ${o.pid ? `<span class="badge mono">PID ${esc(o.pid)}</span>` : ''}
-                                            ${o.user ? `<span class="badge mono">${esc(o.user)}</span>` : ''}
-                                            ${o.systemd_unit ? `<span class="badge accent mono">${esc(o.systemd_unit)}</span><a class="btn ghost sm" href="#/logs?unit=${encodeURIComponent(o.systemd_unit)}" style="padding:1px 6px;font-size:11px;text-decoration:none;" title="Open journald logs for ${esc(o.systemd_unit)}">Logs ↗</a>` : ''}
+                ${
+                  selectedRule
+                    ? `<aside class="card" style="max-height:calc(100vh - 200px);overflow-y:auto;position:sticky;top:0;padding:12px 14px;" aria-label="Firewall rule details">
+                        <div class="card-head" style="margin-bottom:8px;">
+                          <span class="card-label">Rule Inspector · #${esc(selectedRule.num)}</span>
+                          <div style="display:flex;gap:4px;">
+                            <button type="button" class="btn ghost sm" data-refresh-port ${portLoading ? 'disabled' : ''} title="Refresh port owners">↻</button>
+                            <button type="button" class="btn ghost sm" data-close-port aria-label="Close rule inspector">×</button>
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+                          <strong class="mono" style="font-size:14px;word-break:break-all;">${esc(selectedRule.to)}</strong>
+                          <span class="badge ${actionBadgeClass(selectedRule.action)}">${esc(selectedRule.action || '—')}</span>
+                        </div>
+                        <div style="display:grid;grid-template-columns:76px minmax(0,1fr);gap:5px 8px;font-size:11.5px;margin-bottom:12px;" class="mono">
+                          <span style="color:var(--text-muted);">From</span>
+                          <span style="word-break:break-all;">${esc(selectedRule.from || 'Anywhere')}</span>
+                          <span style="color:var(--text-muted);">IPv6</span>
+                          <span>${selectedRule.v6 ? 'yes (v6)' : 'no (v4)'}</span>
+                          ${selectedRule.comment ? `<span style="color:var(--text-muted);">Comment</span><span style="word-break:break-word;">${esc(selectedRule.comment)}</span>` : ''}
+                        </div>
+                        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-bottom:6px;">Owning Processes</div>
+                        ${
+                          portLoading && !portInfo
+                            ? '<div class="mono" style="font-size:12px;color:var(--text-muted);">Looking up active listening processes…</div>'
+                            : portErr
+                              ? `<div class="alert err">${esc(portErr)}</div>`
+                              : portInfo?.note
+                                ? `<div style="font-size:12.5px;color:var(--text-muted);line-height:1.45;">${esc(portInfo.note)}</div>`
+                                : portInfo?.warning
+                                  ? `<div class="alert warn">${esc(portInfo.warning)}</div>`
+                                  : (portInfo?.owners || []).length
+                                    ? `<div style="display:flex;flex-direction:column;gap:8px;">
+                                        ${portInfo.owners.map((o) => `
+                                          <div style="background:var(--surface-elev);border:1px solid var(--border);border-radius:var(--radius-sm);padding:8px 10px;">
+                                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                                              <span class="badge ok mono">${esc(o.proto)} ${esc(o.addr)}:${esc(o.port)}</span>
+                                              <strong class="mono">${esc(o.process || 'unknown')}</strong>
+                                            </div>
+                                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                              ${o.pid ? `<span class="badge mono">PID ${esc(o.pid)}</span>` : ''}
+                                              ${o.user ? `<span class="badge mono">${esc(o.user)}</span>` : ''}
+                                              ${o.systemd_unit ? `<span class="badge accent mono">${esc(o.systemd_unit)}</span><a class="btn ghost sm" href="#/logs?unit=${encodeURIComponent(o.systemd_unit)}" style="padding:1px 6px;font-size:11px;text-decoration:none;display:inline-flex;align-items:center;height:22px;box-sizing:border-box;" title="Open journald logs for ${esc(o.systemd_unit)}">Logs ↗</a>` : ''}
+                                            </div>
+                                            ${o.cmdline ? `<pre class="mono" style="margin:6px 0 0;padding:6px 7px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:10.5px;color:var(--text-muted);white-space:pre-wrap;word-break:break-all;max-height:110px;overflow-y:auto;">${esc(o.cmdline)}</pre>` : ''}
                                           </div>
-                                          ${o.cmdline ? `<div class="mono" style="font-size:11px;color:var(--text-muted);margin-top:4px;word-break:break-all;">${esc(o.cmdline)}</div>` : ''}
-                                        </div>
-                                      `).join('')}
-                                    </div>`
-                                  : `<div style="font-size:12.5px;color:var(--text-muted);">
-                                      No process is currently listening on <code class="mono">${esc(selectedRule.to)}</code>.
-                                      ${String(selectedRule.action || '').toUpperCase().startsWith('ALLOW') ? '<strong>This allow rule may be unused or the service is stopped.</strong>' : ''}
-                                    </div>`
-                      }
-                    </div>`
-                  : ''
-              }
+                                        `).join('')}
+                                      </div>`
+                                    : `<div style="font-size:12.5px;color:var(--text-muted);line-height:1.45;">
+                                        No process is currently listening on <code class="mono">${esc(selectedRule.to)}</code>.
+                                        ${String(selectedRule.action || '').toUpperCase().startsWith('ALLOW') ? '<br><strong style="color:var(--warn, var(--text));">This allow rule may be unused or the service is stopped.</strong>' : ''}
+                                      </div>`
+                        }
+                      </aside>`
+                    : ''
+                }
+              </div>
             `
       }
     `;
@@ -504,6 +527,9 @@ export function mount(container, ctx) {
         const target = rules.find((r) => Number(r.num) === num);
         if (target) inspectRulePort(target);
       });
+    });
+    container.querySelector('[data-refresh-port]')?.addEventListener('click', () => {
+      if (selectedRule && !portLoading) inspectRulePort(selectedRule);
     });
     container.querySelector('[data-close-port]')?.addEventListener('click', () => {
       selectedRule = null;
@@ -713,9 +739,20 @@ export function mount(container, ctx) {
     }
   }
 
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape' && selectedRule && !disposed) {
+      selectedRule = null;
+      portInfo = null;
+      portErr = '';
+      render();
+    }
+  };
+  window.addEventListener('keydown', onKeyDown);
+
   load(false);
   return () => {
     disposed = true;
+    window.removeEventListener('keydown', onKeyDown);
     container.innerHTML = '';
   };
 }

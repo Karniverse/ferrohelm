@@ -23,7 +23,7 @@ use std::time::Duration;
 #[cfg(feature = "mod-auth")]
 use crate::modules::auth::{Role, Session, require_min_role};
 
-const RELEASES_API: &str = "https://api.github.com/repos/Karniverse/ferrohelm/releases?per_page=15";
+const RELEASES_API: &str = "https://api.github.com/repos/Karniverse/ferrohelm/releases?per_page=25";
 const INSTALL_CMD_PREFIX: &str =
     "curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh -s -- --version";
 
@@ -156,7 +156,7 @@ fn fetch_releases() -> Result<Vec<ReleaseInfo>, String> {
     let mut list = Vec::new();
     for item in arr {
         let tag = item.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-        if tag.is_empty() {
+        if tag.is_empty() || tag.starts_with("modules-") {
             continue;
         }
         let body_raw = item.get("body").and_then(|v| v.as_str()).unwrap_or("");
