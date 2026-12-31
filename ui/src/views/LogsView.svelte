@@ -27,7 +27,9 @@
 
   $effect(() => {
     if (!autoTail) return;
-    const t = setInterval(load, 4000);
+    const t = setInterval(() => {
+      if (!document.hidden) load();
+    }, 4000);
     return () => clearInterval(t);
   });
 

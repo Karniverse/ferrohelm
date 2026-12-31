@@ -139,6 +139,7 @@ pub fn safe_extract_tar_gz(archive_bytes: &[u8], dest_dir: &Path) -> Result<Vec<
     let mut archive = Archive::new(gz);
     let mut total_bytes: u64 = 0;
     let mut count: usize = 0;
+    let mut seen_paths = std::collections::HashSet::new();
     let mut extracted = Vec::new();
 
     let entries = archive
@@ -180,8 +181,16 @@ pub fn safe_extract_tar_gz(archive_bytes: &[u8], dest_dir: &Path) -> Result<Vec<
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
         }
 
+        let norm_rel = rel.to_string_lossy().replace('\\', "/");
+        if !seen_paths.insert(norm_rel.clone()) {
+            return Err(format!("duplicate entry in archive: {norm_rel}"));
+        }
+
         let _declared_size = entry.header().size().map_err(|e| format!("size error: {e}"))?;
-        let mut out_file = std::fs::File::create(&out_path)
+        let mut out_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&out_path)
             .map_err(|e| format!("extract create error: {e}"))?;
         let mut chunk = [0u8; 32 * 1024];
         loop {

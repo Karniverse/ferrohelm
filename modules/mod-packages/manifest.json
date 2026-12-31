@@ -2,7 +2,7 @@
   "id": "packages",
   "name": "Packages",
   "version": "0.1.0",
-  "description": "Inspect, check updates, and upgrade packages safely via ferrohelm-helper (apt/dpkg, dnf, pacman, apk, or winget; 0 MB idle).",
+  "description": "Inspect, check updates, and upgrade packages with live progress streaming via ferrohelm-helper (apt/dpkg, dnf, pacman, apk, or winget; 0 MB idle).",
   "protocol_version": 1,
   "tier": "external",
   "os": ["linux", "windows"],

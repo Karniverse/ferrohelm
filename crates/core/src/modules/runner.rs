@@ -274,23 +274,27 @@ impl ModuleManager {
         if !bin_path.is_file() {
             return Err(format!("module binary missing: {}", bin_path.display()));
         }
-        // Anti-tamper attestation: re-verify pinned binary SHA-256 recorded at install time.
+        // Anti-tamper attestation: fail closed if pinned binary SHA-256 is missing, empty, or mismatched.
         let pin_path = mod_dir.join(".bin.sha256");
-        if let Ok(expected) = std::fs::read_to_string(&pin_path) {
-            let expected_trim = expected.trim();
-            if !expected_trim.is_empty() {
-                let bytes = std::fs::read(&bin_path)
-                    .map_err(|e| format!("failed reading module binary for attestation: {e}"))?;
-                let actual = ferrohelm_sdk::verify::sha256_hex(&bytes);
-                if !ferrohelm_sdk::verify::const_time_eq(
-                    expected_trim.to_ascii_lowercase().as_bytes(),
-                    actual.as_bytes(),
-                ) {
-                    return Err(format!(
-                        "binary integrity mismatch for module '{id}' — refusing to spawn (reinstall module)"
-                    ));
-                }
-            }
+        let expected = std::fs::read_to_string(&pin_path).map_err(|_| {
+            format!("missing binary integrity pin (.bin.sha256) for module '{id}' — reinstall module")
+        })?;
+        let expected_trim = expected.trim();
+        if expected_trim.len() != 64 || !expected_trim.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "invalid binary integrity pin for module '{id}' — refusing to spawn (reinstall module)"
+            ));
+        }
+        let bytes = std::fs::read(&bin_path)
+            .map_err(|e| format!("failed reading module binary for attestation: {e}"))?;
+        let actual = ferrohelm_sdk::verify::sha256_hex(&bytes);
+        if !ferrohelm_sdk::verify::const_time_eq(
+            expected_trim.to_ascii_lowercase().as_bytes(),
+            actual.as_bytes(),
+        ) {
+            return Err(format!(
+                "binary integrity mismatch for module '{id}' — refusing to spawn (reinstall module)"
+            ));
         }
 
         let state_dir = mod_dir.join("state");
@@ -451,6 +455,26 @@ impl ModuleManager {
     ) -> Result<ModuleManifest, String> {
         let keys = self.all_trusted_keys();
         verify_bundle_signature(archive_bytes, expected_sha256, signature_hex, &keys)?;
+        self.install_verified_bytes(archive_bytes)
+    }
+
+    pub fn install_bundle_sha256_only(
+        &self,
+        archive_bytes: &[u8],
+        expected_sha256: &str,
+    ) -> Result<ModuleManifest, String> {
+        let want = expected_sha256.trim().to_ascii_lowercase();
+        if want.len() != 64 || !want.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("expected SHA-256 must be 64 hex characters".into());
+        }
+        let actual = ferrohelm_sdk::verify::sha256_hex(archive_bytes);
+        if !ferrohelm_sdk::verify::const_time_eq(want.as_bytes(), actual.as_bytes()) {
+            return Err(format!("SHA-256 mismatch: expected {want}, got {actual}"));
+        }
+        self.install_verified_bytes(archive_bytes)
+    }
+
+    fn install_verified_bytes(&self, archive_bytes: &[u8]) -> Result<ModuleManifest, String> {
 
         let stage = self
             .modules_dir
@@ -558,6 +582,9 @@ impl ModuleManager {
             || clean.contains("..")
             || clean.contains('\\')
             || clean.starts_with('/')
+            || clean.starts_with("state/")
+            || clean == "state"
+            || clean.starts_with('.')
             || clean.ends_with(".exe")
             || clean.ends_with(".sig")
             || clean.starts_with("ferrohelm-mod-")
@@ -608,7 +635,10 @@ impl Drop for ModuleManager {
 pub fn spawn_idle_reaper(mgr: Arc<ModuleManager>) {
     tokio::spawn(async move {
         loop {
-            let count = mgr.reap_idle();
+            let m = mgr.clone();
+            let count = tokio::task::spawn_blocking(move || m.reap_idle())
+                .await
+                .unwrap_or(0);
             if count == 0 {
                 // Sleep until a module actually starts (zero idle polling wakeups).
                 mgr.wake_reaper.notified().await;

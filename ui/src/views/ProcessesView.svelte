@@ -219,7 +219,7 @@
   $effect(() => {
     const ms = Math.max(1000, Number(intervalMs) || 3000);
     const timer = setInterval(() => {
-      if (autoRefresh) load();
+      if (autoRefresh && !document.hidden) load();
     }, ms);
     return () => clearInterval(timer);
   });

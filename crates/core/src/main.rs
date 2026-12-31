@@ -72,8 +72,10 @@ fn parse_args() -> Result<Option<(Config, AppSettings)>, String> {
     }
 
     let settings = AppSettings::load(&data_dir);
-    let mut bind: SocketAddr = format!("{}:{}", settings.bind_host, settings.port)
-        .parse()
+    let mut bind: SocketAddr = settings
+        .bind_host
+        .parse::<std::net::IpAddr>()
+        .map(|ip| SocketAddr::new(ip, settings.port))
         .unwrap_or_else(|_| "127.0.0.1:9090".parse().expect("valid default bind"));
     let mut file_root = PathBuf::from(&settings.file_root);
     let mut idle_exit_secs = settings.idle_exit_secs;
@@ -204,9 +206,30 @@ fn systemd_listener() -> std::io::Result<Option<std::net::TcpListener>> {
     Ok(None)
 }
 
+#[cfg(unix)]
+async fn terminate_signal() {
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = async {
+            if let Some(ref mut s) = sigterm {
+                s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn terminate_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 async fn wait_for_shutdown(state: AppState) {
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {
+        _ = terminate_signal() => {
             println!("Shutting down FerroHelm (signal received)…");
         }
         _ = async move {

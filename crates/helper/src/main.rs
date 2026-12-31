@@ -7,10 +7,20 @@
 use ferrohelm_sdk::helper::DEFAULT_HELPER_SOCKET;
 #[cfg(unix)]
 use ferrohelm_sdk::helper::{
-    ConfigValidator, HelperOp, MAX_CONFIG_BYTES, MailQueueVerb, PowerVerb, VmVerb,
-    validate_config_path, validate_governor, validate_package_name, validate_queue_id,
+    ConfigValidator, FirewallDirection, FirewallOp, FirewallProto, FirewallRuleAction, HelperOp,
+    MAX_CONFIG_BYTES, MailQueueVerb, PackageJobKind, PowerVerb, VmVerb, is_sensitive_key_path,
+    validate_config_path, validate_firewall_comment, validate_firewall_from,
+    validate_firewall_port, validate_governor, validate_package_name, validate_queue_id,
     validate_signal_pid, validate_sysctl, validate_unit_name, validate_vm_name,
 };
+#[cfg(unix)]
+use std::collections::VecDeque;
+#[cfg(unix)]
+use std::io::{BufRead, BufReader};
+#[cfg(unix)]
+use std::process::Stdio;
+#[cfg(unix)]
+use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(unix)]
 use ferrohelm_sdk::rpc::{RpcError, RpcRequest, RpcResponse, decode_frame, encode_frame};
 #[cfg(unix)]
@@ -192,6 +202,9 @@ fn run_validator(v: ConfigValidator, path: &Path) -> Result<(), String> {
 #[cfg(unix)]
 fn read_config_safe(raw_path: &str) -> Result<serde_json::Value, String> {
     validate_config_path(raw_path)?;
+    if is_sensitive_key_path(raw_path) {
+        return Err("refusing to read private key or credential file".into());
+    }
     let path = Path::new(raw_path);
     let parent = path.parent().ok_or("config path missing parent directory")?;
     let canon_parent =
@@ -200,6 +213,9 @@ fn read_config_safe(raw_path: &str) -> Result<serde_json::Value, String> {
     let resolved = canon_parent.join(file_name);
     let resolved_str = resolved.to_string_lossy();
     validate_config_path(&resolved_str)?;
+    if is_sensitive_key_path(&resolved_str) {
+        return Err("refusing to read private key or credential file".into());
+    }
     let meta = std::fs::symlink_metadata(&resolved)
         .map_err(|e| format!("config stat failed: {e}"))?;
     if meta.file_type().is_symlink() {
@@ -233,6 +249,9 @@ fn write_config_atomic(
 
     let path = Path::new(raw_path);
     let parent = path.parent().ok_or("config path missing parent directory")?;
+    if !parent.exists() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create parent dir failed: {e}"))?;
+    }
     let canon_parent =
         std::fs::canonicalize(parent).map_err(|e| format!("parent directory error: {e}"))?;
     let file_name = path.file_name().ok_or("config path missing file name")?;
@@ -286,6 +305,9 @@ fn write_config_atomic(
                 let _ = libc::chown(c_path.as_ptr(), meta.uid(), meta.gid());
             }
         }
+    } else {
+        // New service configs must be readable by unprivileged daemons (nginx/ferron/caddy/bind).
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644));
     }
     std::fs::rename(&tmp_path, &resolved).map_err(|e| {
         let _ = std::fs::remove_file(&tmp_path);
@@ -294,8 +316,17 @@ fn write_config_atomic(
 
     if let Some(v) = validator {
         if let Err(err_msg) = run_validator(v, &resolved) {
-            // Roll back atomically so bad configs never break live daemons.
+            // Roll back atomically and restore original ownership/permissions.
             if had_existing && bak_path.is_file() {
+                if let Some(ref meta) = orig_meta {
+                    let _ = std::fs::set_permissions(&bak_path, meta.permissions());
+                    use std::os::unix::fs::MetadataExt;
+                    if let Ok(c_path) = std::ffi::CString::new(bak_path.to_string_lossy().as_bytes()) {
+                        unsafe {
+                            let _ = libc::chown(c_path.as_ptr(), meta.uid(), meta.gid());
+                        }
+                    }
+                }
                 let _ = std::fs::rename(&bak_path, &resolved);
             } else if !had_existing {
                 let _ = std::fs::remove_file(&resolved);
@@ -378,8 +409,12 @@ fn dispatch(op: HelperOp, peer_pid: u32) -> Result<serde_json::Value, String> {
             }
             Err("neither nft nor ufw returned rules".into())
         }
+        HelperOp::FirewallAction { action } => run_firewall_action(action),
         HelperOp::MailQueueAction { queue_id, action } => {
             validate_queue_id(&queue_id)?;
+            if queue_id == "ALL" && !matches!(action, MailQueueVerb::Flush) {
+                return Err("queue_id 'ALL' is only allowed for flush".into());
+            }
             let out = match action {
                 MailQueueVerb::Flush => Command::new(find_bin("postqueue")).arg("-f").output(),
                 MailQueueVerb::Hold => Command::new(find_bin("postsuper")).args(["-h", &queue_id]).output(),
@@ -462,8 +497,526 @@ fn dispatch(op: HelperOp, peer_pid: u32) -> Result<serde_json::Value, String> {
         }
         HelperOp::PackageUpdate => run_pkg_update(),
         HelperOp::PackageUpgrade { packages } => run_pkg_upgrade(&packages),
+        HelperOp::PackageJobStart { job } => start_pkg_job(job),
+        HelperOp::PackageJobStatus { job_id } => get_pkg_job_status(job_id.as_deref()),
         HelperOp::ProcessSignal { pid, force } => run_process_signal(pid, force, peer_pid),
     }
+}
+
+#[cfg(unix)]
+fn run_firewall_action(action: FirewallOp) -> Result<serde_json::Value, String> {
+    let ufw = find_bin("ufw");
+    let ufw_exists = Path::new(&ufw).is_file();
+    match action {
+        FirewallOp::Status => {
+            let mut ufw_active = false;
+            let mut verbose_raw = String::new();
+            let mut numbered_raw = String::new();
+            if ufw_exists {
+                if let Ok(out) = Command::new(&ufw).args(["status", "verbose"]).output() {
+                    verbose_raw = String::from_utf8_lossy(&out.stdout).to_string();
+                    ufw_active = verbose_raw.lines().any(|l| {
+                        let t = l.trim().to_ascii_lowercase();
+                        t == "status: active"
+                    });
+                }
+                if let Ok(out) = Command::new(&ufw).args(["status", "numbered"]).output() {
+                    numbered_raw = String::from_utf8_lossy(&out.stdout).to_string();
+                }
+            }
+            let nft_raw = Command::new(find_bin("nft"))
+                .args(["list", "ruleset"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            let f2b_raw = Command::new(find_bin("fail2ban-client"))
+                .arg("status")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            Ok(json!({
+                "ok": true,
+                "ufw_installed": ufw_exists,
+                "ufw_active": ufw_active,
+                "ufw_verbose": verbose_raw,
+                "ufw_numbered": numbered_raw,
+                "nft_ruleset": nft_raw,
+                "fail2ban": f2b_raw,
+            }))
+        }
+        FirewallOp::Enable => {
+            if !ufw_exists {
+                return Err("ufw is not installed on this host".into());
+            }
+            let out = Command::new(&ufw)
+                .args(["--force", "enable"])
+                .output()
+                .map_err(|e| format!("ufw enable failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "output": String::from_utf8_lossy(&out.stdout).trim() }))
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        FirewallOp::Disable => {
+            if !ufw_exists {
+                return Err("ufw is not installed on this host".into());
+            }
+            let out = Command::new(&ufw)
+                .arg("disable")
+                .output()
+                .map_err(|e| format!("ufw disable failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "output": String::from_utf8_lossy(&out.stdout).trim() }))
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        FirewallOp::SetDefault { direction, action } => {
+            if !ufw_exists {
+                return Err("ufw is not installed on this host".into());
+            }
+            let dir_s = match direction {
+                FirewallDirection::Incoming => "incoming",
+                FirewallDirection::Outgoing => "outgoing",
+            };
+            let act_s = match action {
+                FirewallRuleAction::Allow => "allow",
+                FirewallRuleAction::Deny => "deny",
+                FirewallRuleAction::Reject => "reject",
+                FirewallRuleAction::Limit => {
+                    return Err("'limit' is not valid for default policy".into());
+                }
+            };
+            let out = Command::new(&ufw)
+                .args(["default", act_s, dir_s])
+                .output()
+                .map_err(|e| format!("ufw default failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "output": String::from_utf8_lossy(&out.stdout).trim() }))
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        FirewallOp::AddRule {
+            port,
+            proto,
+            action,
+            from,
+            comment,
+        } => {
+            if !ufw_exists {
+                return Err("ufw is not installed on this host".into());
+            }
+            validate_firewall_port(&port)?;
+            if let Some(ref f) = from {
+                validate_firewall_from(f)?;
+            }
+            if let Some(ref c) = comment {
+                if !c.is_empty() {
+                    validate_firewall_comment(c)?;
+                }
+            }
+            let act_s = match action {
+                FirewallRuleAction::Allow => "allow",
+                FirewallRuleAction::Deny => "deny",
+                FirewallRuleAction::Reject => "reject",
+                FirewallRuleAction::Limit => "limit",
+            };
+            let port_clean = port.trim();
+            let from_clean = from
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("any"));
+            let mut args: Vec<String> = vec![act_s.into()];
+            if let Some(src) = from_clean {
+                args.extend(["from".into(), src.into(), "to".into(), "any".into(), "port".into(), port_clean.into()]);
+                match proto {
+                    FirewallProto::Tcp => args.extend(["proto".into(), "tcp".into()]),
+                    FirewallProto::Udp => args.extend(["proto".into(), "udp".into()]),
+                    FirewallProto::Any => {}
+                }
+            } else {
+                match proto {
+                    FirewallProto::Tcp => args.push(format!("{port_clean}/tcp")),
+                    FirewallProto::Udp => args.push(format!("{port_clean}/udp")),
+                    FirewallProto::Any => args.push(port_clean.into()),
+                }
+            }
+            if let Some(ref c) = comment {
+                let ct = c.trim();
+                if !ct.is_empty() {
+                    args.extend(["comment".into(), ct.into()]);
+                }
+            }
+            let out = Command::new(&ufw)
+                .args(&args)
+                .output()
+                .map_err(|e| format!("ufw add failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "output": String::from_utf8_lossy(&out.stdout).trim() }))
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let std_o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Err(if err.is_empty() { std_o } else { err })
+            }
+        }
+        FirewallOp::DeleteRule { rule_num } => {
+            if !ufw_exists {
+                return Err("ufw is not installed on this host".into());
+            }
+            if rule_num == 0 || rule_num > 9999 {
+                return Err("rule_num must be 1..=9999".into());
+            }
+            let out = Command::new(&ufw)
+                .args(["--force", "delete", &rule_num.to_string()])
+                .output()
+                .map_err(|e| format!("ufw delete failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "output": String::from_utf8_lossy(&out.stdout).trim() }))
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let std_o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Err(if err.is_empty() { std_o } else { err })
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct PkgJobState {
+    job_id: String,
+    manager: String,
+    running: bool,
+    ok: Option<bool>,
+    exit_code: Option<i32>,
+    phase: String,
+    percent: u8,
+    current_pkg: String,
+    lines: VecDeque<String>,
+    started_at: Instant,
+    finished_elapsed_secs: Option<u64>,
+    error: Option<String>,
+}
+
+#[cfg(unix)]
+fn pkg_job_store() -> &'static Arc<Mutex<Option<PkgJobState>>> {
+    static STORE: OnceLock<Arc<Mutex<Option<PkgJobState>>>> = OnceLock::new();
+    STORE.get_or_init(|| Arc::new(Mutex::new(None)))
+}
+
+#[cfg(unix)]
+fn update_pkg_progress(st: &mut PkgJobState, line: &str) {
+    let t = line.trim();
+    if t.is_empty() {
+        return;
+    }
+    if st.lines.len() >= 400 {
+        st.lines.pop_front();
+    }
+    st.lines.push_back(t.chars().take(512).collect());
+
+    let lower = t.to_ascii_lowercase();
+    if lower.starts_with("get:") || lower.starts_with("hit:") || lower.starts_with("ign:") {
+        st.phase = "Fetching packages".into();
+        st.percent = st.percent.max(15).min(45).saturating_add(1).min(45);
+        if let Some(tok) = t.split_whitespace().nth(2) {
+            st.current_pkg = tok.chars().take(48).collect();
+        }
+    } else if lower.contains("reading package lists") {
+        st.phase = "Reading package lists".into();
+        st.percent = st.percent.max(10);
+    } else if lower.contains("building dependency tree") || lower.contains("reading state information") {
+        st.phase = "Resolving dependencies".into();
+        st.percent = st.percent.max(20);
+    } else if lower.starts_with("unpacking ") {
+        st.phase = "Unpacking".into();
+        st.percent = st.percent.max(50).saturating_add(2).min(78);
+        if let Some(pkg) = t.split_whitespace().nth(1) {
+            st.current_pkg = pkg.chars().take(64).collect();
+        }
+    } else if lower.starts_with("preparing to unpack ") {
+        st.phase = "Preparing unpack".into();
+        st.percent = st.percent.max(48);
+    } else if lower.starts_with("setting up ") {
+        st.phase = "Configuring".into();
+        st.percent = st.percent.max(78).saturating_add(2).min(95);
+        if let Some(pkg) = t.split_whitespace().nth(2) {
+            st.current_pkg = pkg.chars().take(64).collect();
+        }
+    } else if lower.starts_with("processing triggers") {
+        st.phase = "Processing triggers".into();
+        st.percent = st.percent.max(95);
+    } else if lower.starts_with("upgrading ") || lower.starts_with("installing ") {
+        st.phase = "Installing".into();
+        st.percent = st.percent.max(55).saturating_add(2).min(92);
+        if let Some(pkg) = t.split_whitespace().nth(1) {
+            st.current_pkg = pkg.chars().take(64).collect();
+        }
+    } else if lower.contains("already the newest version") || lower.contains("0 upgraded, 0 newly installed") {
+        st.phase = "Up to date".into();
+        st.percent = 98;
+    } else if lower.starts_with("downloaded ") || lower.starts_with("fetched ") {
+        st.phase = "Download complete".into();
+        st.percent = st.percent.max(48);
+    }
+}
+
+#[cfg(unix)]
+fn pkg_job_to_json(st: &PkgJobState) -> serde_json::Value {
+    let elapsed = st
+        .finished_elapsed_secs
+        .unwrap_or_else(|| st.started_at.elapsed().as_secs());
+    let mut output = String::new();
+    for l in &st.lines {
+        output.push_str(l);
+        output.push('\n');
+    }
+    json!({
+        "ok": st.ok.unwrap_or(true),
+        "job_id": st.job_id,
+        "manager": st.manager,
+        "running": st.running,
+        "finished": !st.running,
+        "exit_code": st.exit_code,
+        "phase": st.phase,
+        "percent": st.percent,
+        "current_pkg": st.current_pkg,
+        "line_count": st.lines.len(),
+        "output": output.trim_end(),
+        "elapsed_secs": elapsed,
+        "error": st.error,
+    })
+}
+
+#[cfg(unix)]
+fn resolve_pkg_job_cmd(job: &PackageJobKind) -> Result<(String, String, Vec<String>), String> {
+    match job {
+        PackageJobKind::Update => {
+            if Path::new("/usr/bin/apt-get").is_file() {
+                Ok(("apt".into(), "/usr/bin/apt-get".into(), vec!["update".into()]))
+            } else if Path::new("/usr/bin/pacman").is_file() {
+                Ok(("pacman".into(), "/usr/bin/pacman".into(), vec!["-Sy".into(), "--noconfirm".into()]))
+            } else if Path::new("/sbin/apk").is_file() {
+                Ok(("apk".into(), "/sbin/apk".into(), vec!["update".into()]))
+            } else if Path::new("/usr/bin/dnf").is_file() {
+                Ok(("dnf".into(), "/usr/bin/dnf".into(), vec!["makecache".into(), "-y".into()]))
+            } else {
+                Err("no supported package manager (apt/pacman/apk/dnf) found".into())
+            }
+        }
+        PackageJobKind::Upgrade { packages } => {
+            if packages.len() > 50 {
+                return Err("at most 50 explicit packages per request".into());
+            }
+            for p in packages {
+                validate_package_name(p)?;
+            }
+            if Path::new("/usr/bin/apt-get").is_file() {
+                let mut v: Vec<String> = if packages.is_empty() {
+                    vec!["upgrade".into(), "-y".into()]
+                } else {
+                    let mut x = vec!["install".into(), "--only-upgrade".into(), "-y".into(), "--".into()];
+                    x.extend(packages.iter().cloned());
+                    x
+                };
+                v.push("-o".into());
+                v.push("Dpkg::Progress-Fancy=0".into());
+                Ok(("apt".into(), "/usr/bin/apt-get".into(), v))
+            } else if Path::new("/usr/bin/pacman").is_file() {
+                let v: Vec<String> = if packages.is_empty() {
+                    vec!["-Syu".into(), "--noconfirm".into()]
+                } else {
+                    let mut x = vec!["-S".into(), "--needed".into(), "--noconfirm".into(), "--".into()];
+                    x.extend(packages.iter().cloned());
+                    x
+                };
+                Ok(("pacman".into(), "/usr/bin/pacman".into(), v))
+            } else if Path::new("/sbin/apk").is_file() {
+                let mut v = vec!["upgrade".into()];
+                if !packages.is_empty() {
+                    v.push("--".into());
+                    v.extend(packages.iter().cloned());
+                }
+                Ok(("apk".into(), "/sbin/apk".into(), v))
+            } else if Path::new("/usr/bin/dnf").is_file() {
+                let mut v = vec!["upgrade".into(), "-y".into()];
+                if !packages.is_empty() {
+                    v.push("--".into());
+                    v.extend(packages.iter().cloned());
+                }
+                Ok(("dnf".into(), "/usr/bin/dnf".into(), v))
+            } else {
+                Err("no supported package manager (apt/pacman/apk/dnf) found".into())
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn start_pkg_job(job: PackageJobKind) -> Result<serde_json::Value, String> {
+    let (manager, bin, args) = resolve_pkg_job_cmd(&job)?;
+    let store = pkg_job_store().clone();
+    let job_id = format!(
+        "pkg-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    {
+        let mut guard = store.lock().map_err(|_| "job store lock error")?;
+        if let Some(ref cur) = *guard {
+            if cur.running {
+                return Err(format!("another package job ({}) is already running", cur.job_id));
+            }
+        }
+        *guard = Some(PkgJobState {
+            job_id: job_id.clone(),
+            manager: manager.clone(),
+            running: true,
+            ok: None,
+            exit_code: None,
+            phase: "Starting…".into(),
+            percent: 5,
+            current_pkg: String::new(),
+            lines: VecDeque::with_capacity(64),
+            started_at: Instant::now(),
+            finished_elapsed_secs: None,
+            error: None,
+        });
+    }
+
+    let job_id_t = job_id.clone();
+    let manager_t = manager.clone();
+    std::thread::spawn(move || {
+        let timeout_bin = find_bin("timeout");
+        let mut cmd = if Path::new(&timeout_bin).is_file() {
+            let mut c = Command::new(timeout_bin);
+            c.arg("180").arg(&bin);
+            c
+        } else {
+            Command::new(&bin)
+        };
+        cmd.args(&args)
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .env("LC_ALL", "C")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                if let Ok(mut g) = store.lock() {
+                    if let Some(ref mut st) = *g {
+                        if st.job_id == job_id_t {
+                            st.running = false;
+                            st.ok = Some(false);
+                            st.exit_code = Some(-1);
+                            st.phase = "Failed to start".into();
+                            st.error = Some(format!("failed to start {bin}: {e}"));
+                            st.finished_elapsed_secs = Some(st.started_at.elapsed().as_secs());
+                        }
+                    }
+                }
+                return;
+            }
+        };
+
+        let store_out = store.clone();
+        let id_out = job_id_t.clone();
+        let stdout_handle = child.stdout.take().map(|out| {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(out);
+                for line in reader.lines().flatten() {
+                    if let Ok(mut g) = store_out.lock() {
+                        if let Some(ref mut st) = *g {
+                            if st.job_id == id_out {
+                                update_pkg_progress(st, &line);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
+        let store_err = store.clone();
+        let id_err = job_id_t.clone();
+        let stderr_handle = child.stderr.take().map(|err| {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(err);
+                for line in reader.lines().flatten() {
+                    if let Ok(mut g) = store_err.lock() {
+                        if let Some(ref mut st) = *g {
+                            if st.job_id == id_err {
+                                update_pkg_progress(st, &line);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
+        let status = child.wait();
+        if let Some(h) = stdout_handle {
+            let _ = h.join();
+        }
+        if let Some(h) = stderr_handle {
+            let _ = h.join();
+        }
+
+        if let Ok(mut g) = store.lock() {
+            if let Some(ref mut st) = *g {
+                if st.job_id == job_id_t {
+                    let (ok, code, err_msg) = match status {
+                        Ok(s) => {
+                            let c = s.code().unwrap_or(-1);
+                            if s.success() {
+                                (true, c, None)
+                            } else {
+                                (false, c, Some(format!("{manager_t} exited with code {c}")))
+                            }
+                        }
+                        Err(e) => (false, -1, Some(format!("wait failed: {e}"))),
+                    };
+                    st.running = false;
+                    st.ok = Some(ok);
+                    st.exit_code = Some(code);
+                    st.percent = 100;
+                    st.phase = if ok { "Complete".into() } else { "Failed".into() };
+                    st.error = err_msg;
+                    st.finished_elapsed_secs = Some(st.started_at.elapsed().as_secs());
+                }
+            }
+        }
+    });
+
+    Ok(json!({
+        "ok": true,
+        "job_id": job_id,
+        "manager": manager,
+        "running": true,
+    }))
+}
+
+#[cfg(unix)]
+fn get_pkg_job_status(job_id: Option<&str>) -> Result<serde_json::Value, String> {
+    let guard = pkg_job_store().lock().map_err(|_| "job store lock error")?;
+    let Some(ref st) = *guard else {
+        return Ok(json!({ "ok": true, "running": false, "finished": false, "job_id": null }));
+    };
+    if let Some(want) = job_id {
+        if !want.is_empty() && st.job_id != want {
+            return Err(format!("unknown package job '{want}'"));
+        }
+    }
+    Ok(pkg_job_to_json(st))
 }
 
 #[cfg(unix)]
@@ -609,12 +1162,12 @@ fn run_pkg_upgrade(packages: &[String]) -> Result<serde_json::Value, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn peer_cred_pid(stream: &UnixStream) -> u32 {
+fn peer_cred_info(stream: &UnixStream) -> (u32, u32) {
     use std::os::unix::io::AsRawFd;
     let mut cred = libc::ucred {
         pid: 0,
-        uid: 0,
-        gid: 0,
+        uid: u32::MAX,
+        gid: u32::MAX,
     };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     let rc = unsafe {
@@ -626,21 +1179,42 @@ fn peer_cred_pid(stream: &UnixStream) -> u32 {
             &mut len,
         )
     };
-    if rc == 0 && cred.pid > 0 {
-        cred.pid as u32
+    if rc == 0 {
+        (cred.pid.max(0) as u32, cred.uid)
     } else {
-        0
+        (0, u32::MAX)
     }
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn peer_cred_pid(_stream: &UnixStream) -> u32 {
-    0
+fn peer_cred_info(_stream: &UnixStream) -> (u32, u32) {
+    (0, unsafe { libc::geteuid() })
+}
+
+#[cfg(unix)]
+fn allowed_peer_uid(uid: u32) -> bool {
+    if uid == 0 {
+        return true;
+    }
+    let euid = unsafe { libc::geteuid() };
+    if uid == euid {
+        return true;
+    }
+    static FH_UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    let fh_uid = *FH_UID.get_or_init(|| unsafe {
+        let name = std::ffi::CString::new("ferrohelm").ok()?;
+        let pw = libc::getpwnam(name.as_ptr());
+        if pw.is_null() { None } else { Some((*pw).pw_uid) }
+    });
+    fh_uid == Some(uid)
 }
 
 #[cfg(unix)]
 fn handle_client(mut stream: UnixStream) {
-    let peer_pid = peer_cred_pid(&stream);
+    let (peer_pid, peer_uid) = peer_cred_info(&stream);
+    if !allowed_peer_uid(peer_uid) {
+        return;
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
     let mut reader = match stream.try_clone() {
@@ -745,6 +1319,15 @@ fn run_daemon(args: HelperArgs) -> Result<(), String> {
         };
         let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         if rc == 0 {
+            let job_busy = pkg_job_store()
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| s.running))
+                .unwrap_or(false);
+            if job_busy {
+                last_activity = Instant::now();
+                continue;
+            }
             if args.idle_exit_secs > 0
                 && last_activity.elapsed() >= Duration::from_secs(args.idle_exit_secs)
             {
@@ -753,7 +1336,10 @@ fn run_daemon(args: HelperArgs) -> Result<(), String> {
             continue;
         }
         if rc < 0 {
-            continue;
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break;
         }
         match listener.accept() {
             Ok((stream, _)) => {

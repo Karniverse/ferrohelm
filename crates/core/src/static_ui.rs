@@ -42,10 +42,13 @@ pub fn apply_security_headers_with_tls(resp: &mut Response, tls_active: bool) {
         header::HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=()"),
     );
-    h.insert(
-        header::HeaderName::from_static("cross-origin-opener-policy"),
-        HeaderValue::from_static("same-origin"),
-    );
+    if tls_active {
+        // COOP requires a trustworthy origin (HTTPS or localhost); omit on plain HTTP LAN to prevent console errors.
+        h.insert(
+            header::HeaderName::from_static("cross-origin-opener-policy"),
+            HeaderValue::from_static("same-origin"),
+        );
+    }
     h.insert(
         header::HeaderName::from_static("cross-origin-resource-policy"),
         HeaderValue::from_static("same-origin"),
@@ -148,24 +151,12 @@ pub async fn serve(uri: Uri, req_headers: HeaderMap) -> Response {
         {
             match ferrohelm_sdk::verify::gunzip_bytes(&asset.data) {
                 Some(raw) => (Bytes::from(raw), false),
-                None => (
-                    match asset.data {
-                        std::borrow::Cow::Borrowed(slice) => Bytes::from_static(slice),
-                        std::borrow::Cow::Owned(vec) => Bytes::from(vec),
-                    },
-                    true,
-                ),
+                None => return (StatusCode::NOT_ACCEPTABLE, "gzip unsupported by client").into_response(),
             }
         }
         #[cfg(not(feature = "mod-market"))]
         {
-            (
-                match asset.data {
-                    std::borrow::Cow::Borrowed(slice) => Bytes::from_static(slice),
-                    std::borrow::Cow::Owned(vec) => Bytes::from(vec),
-                },
-                true,
-            )
+            return (StatusCode::NOT_ACCEPTABLE, "gzip required for embedded UI").into_response();
         }
     } else {
         (

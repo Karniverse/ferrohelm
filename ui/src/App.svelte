@@ -152,18 +152,55 @@
       : builtinNav.find((n) => n.id === activeTab)?.label || 'FerroHelm',
   );
 
+  const PALETTE_KEYWORDS = {
+    overview: 'home doctor health score sockets',
+    specs: 'hardware cpu ram dmi motherboard nvme',
+    fleet: 'nodes cluster peers multi',
+    vitals: 'telemetry graphs charts temp temperature cpu ram disk',
+    processes: 'task manager pid kill cpu memory',
+    files: 'browse upload download bak diff',
+    terminal: 'shell pty console ssh bash',
+    logs: 'journald events audit tail',
+    market: 'install modules bundles store github',
+    auth: 'security users rbac role password 2fa totp tokens',
+    settings: 'theme accent font port bind diagnostics',
+    packages: 'pkg apt dpkg deb pacman apk dnf yum upgrade update',
+    firewall: 'fw ufw nft nftables iptables fail2ban ports',
+    shares: 'smb samba nfs exports cifs',
+    storage: 'disk disks lsblk mount unmounted partition drive nvme ssd',
+    network: 'nic ip dns route wol wake',
+    services: 'systemd systemctl daemon units',
+    containers: 'podman docker',
+    apps: 'quadlet templates',
+    'web-proxy': 'nginx ferron caddy apache vhost reverse proxy',
+    power: 'reboot shutdown governor sysctl watchdog',
+    scheduler: 'cron crontab timers',
+    'metrics-history': 'rrd history graphs 24h 7d 30d',
+    tunnels: 'wireguard tailscale cloudflared ssh',
+    scripts: 'runbooks signed automation',
+  };
+
   const paletteItems = $derived([
-    ...builtinNav.filter(isNavVisible).map((n) => ({ id: `nav:${n.id}`, tab: n.id, label: n.label, group: n.category })),
+    ...builtinNav.filter(isNavVisible).map((n) => ({
+      id: `nav:${n.id}`,
+      tab: n.id,
+      label: n.label,
+      group: n.category,
+      keywords: PALETTE_KEYWORDS[n.id] || '',
+    })),
     ...externalModules.map((m) => ({
       id: `ext:${m.id}`,
       tab: `ext:${m.id}`,
       label: m.name,
       group: m.running ? `PID ${m.pid}` : moduleCategory(m.id, sysMeta.module_categories),
+      keywords: `${m.id} ${PALETTE_KEYWORDS[m.id] || ''}`,
     })),
-    { id: 'act:theme', action: 'theme', label: `Switch theme (current: ${themeChoice})`, group: 'Action' },
-    { id: 'act:rail', action: 'rail', label: `${sysMeta.sidebar_compact ? 'Expand' : 'Collapse'} sidebar rail`, group: 'Action' },
-    { id: 'act:bundle', action: 'bundle', label: 'Download Redacted Support Bundle (.tar.gz)', group: 'Action' },
-    { id: 'act:logout', action: 'logout', label: 'Sign Out', group: 'Action' },
+    { id: 'act:theme', action: 'theme', label: `Switch theme (current: ${themeChoice})`, group: 'Action', keywords: 'dark light' },
+    { id: 'act:rail', action: 'rail', label: `${sysMeta.sidebar_compact ? 'Expand' : 'Collapse'} sidebar rail`, group: 'Action', keywords: 'sidebar compact' },
+    ...(session?.role === 'admin'
+      ? [{ id: 'act:bundle', action: 'bundle', label: 'Download Redacted Support Bundle (.tar.gz)', group: 'Action', keywords: 'diagnostics export' }]
+      : []),
+    { id: 'act:logout', action: 'logout', label: 'Sign Out', group: 'Action', keywords: 'exit leave' },
   ]);
 
   function onPaletteSelect(item) {
@@ -598,10 +635,12 @@
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
                   <span>Settings</span>
                 </button>
-                <a class="acct-item" role="menuitem" href="/api/system/support-bundle" download="ferrohelm-support-bundle.tar.gz" onclick={() => (acctMenuOpen = false)}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
-                  <span>Support Bundle</span>
-                </a>
+                {#if session?.role === 'admin'}
+                  <a class="acct-item" role="menuitem" href="/api/system/support-bundle" download="ferrohelm-support-bundle.tar.gz" onclick={() => (acctMenuOpen = false)}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
+                    <span>Support Bundle</span>
+                  </a>
+                {/if}
                 <div class="acct-divider"></div>
                 <button class="acct-item danger" role="menuitem" onclick={logout}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>
@@ -615,7 +654,7 @@
 
       <main class="content" class:flush={activeTab === 'terminal'}>
         {#if activeTab === 'overview'}
-          <OverviewView onNavigate={selectTab} onOpenPalette={() => (paletteOpen = true)} />
+          <OverviewView {session} onNavigate={selectTab} onOpenPalette={() => (paletteOpen = true)} />
         {:else if activeTab === 'specs'}
           <SpecsView />
         {:else if activeTab === 'fleet'}
@@ -632,11 +671,20 @@
         {:else if activeTab === 'files'}
           <FilesView />
         {:else if activeTab === 'terminal'}
-          <TerminalView />
+          {#if session?.role === 'admin'}
+            <TerminalView />
+          {:else}
+            <div class="card">
+              <div class="alert err" style="margin-bottom:0;">
+                Interactive PTY Terminal requires the <strong>admin</strong> role. Your account ({session?.username}) has role <code>{session?.role}</code>.
+              </div>
+            </div>
+          {/if}
         {:else if activeTab === 'logs'}
           <LogsView />
         {:else if activeTab === 'market'}
           <MarketView
+            {session}
             onRefreshModules={loadExternalModules}
             onOpenModule={(id) => selectTab(`ext:${id}`)}
             onCategoriesChanged={onCategoriesChanged}
@@ -644,12 +692,13 @@
         {:else if activeTab === 'auth'}
           <AuthView {session} onLogout={logout} onTotpChanged={(v) => (session = { ...session, totp_enabled: v })} />
         {:else if activeTab === 'settings'}
-          <SettingsView onApplied={onSettingsApplied} onPreview={applyLiveUiObject} />
+          <SettingsView {session} onApplied={onSettingsApplied} onPreview={applyLiveUiObject} />
         {:else if activeExtId}
           <ExternalModuleView
             modId={activeExtId}
             modVersion={activeExtVersion}
             uiEntry={activeExtEntry}
+            role={session?.role || 'viewer'}
             onRefreshModules={loadExternalModules}
           />
         {/if}

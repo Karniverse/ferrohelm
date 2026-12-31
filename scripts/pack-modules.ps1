@@ -37,7 +37,7 @@ foreach ($m in $Modules) {
   $archive = Join-Path $OutDir "mod-$m.tar.gz"
   $metaJson = & 'target\release\fh-sign.exe' pack --dir $mStage --key "$KeyPrefix.key" --out $archive
   if ($LASTEXITCODE -ne 0) { throw "fh-sign failed for $m" }
-  $metaJson | Set-Content (Join-Path $OutDir "mod-$m.meta.json") -Encoding UTF8
+  [System.IO.File]::WriteAllText((Join-Path $OutDir "mod-$m.meta.json"), $metaJson, [System.Text.UTF8Encoding]::new($false))
   $meta = $metaJson | ConvertFrom-Json
   $mf = Get-Content "modules\mod-$m\manifest.json" -Raw | ConvertFrom-Json
   $Index += @{
@@ -55,5 +55,6 @@ foreach ($m in $Modules) {
   }
 }
 Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue
-@{ schema_version = 1; modules = $Index } | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $OutDir 'index.json') -Encoding UTF8
+$idxJson = @{ schema_version = 1; modules = $Index } | ConvertTo-Json -Depth 8
+[System.IO.File]::WriteAllText((Join-Path $OutDir 'index.json'), $idxJson, [System.Text.UTF8Encoding]::new($false))
 Write-Host "Packed $($Index.Count) signed Windows module bundles into $OutDir"

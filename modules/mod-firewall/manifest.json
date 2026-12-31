@@ -2,7 +2,7 @@
   "id": "firewall",
   "name": "Firewall",
   "version": "0.1.0",
-  "description": "Inspect nftables / ufw / fail2ban (Linux) or Windows Firewall profiles & rules (0 MB idle).",
+  "description": "Inspect and manage UFW rules, default policies, nftables ruleset, and fail2ban jails via ferrohelm-helper (Windows read-only netsh; 0 MB idle).",
   "protocol_version": 1,
   "tier": "external",
   "os": ["linux", "windows"],

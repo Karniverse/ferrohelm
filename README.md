@@ -78,7 +78,7 @@ Browser (Svelte 5 shell · lazy-loads /m/<id>/ui.js only on visit)
 ferrohelm-core (Rust · axum + rustls + rust-embed)
    ├── Tier 1 — Built-in modules (Cargo feature flags; zero IPC overhead)
    │     auth · vitals · processes · files · terminal · logs · market
-   └── Tier 2 — Downloadable modules (signed .tar.zst micro-binaries)
+   └── Tier 2 — Downloadable modules (signed .tar.gz micro-binaries)
          Unix Domain Socket (Linux) / Named Pipe (Windows)
          Spawned on demand → auto-stopped after idle timeout (0 MB idle)
          ├── OS Admin:     services · storage · network · firewall · users · packages · scheduler · power
@@ -87,9 +87,9 @@ ferrohelm-core (Rust · axum + rustls + rust-embed)
 ```
 
 - **Zero idle polling:** Telemetry collectors pause automatically when no browser tab is connected.
-- **Privilege separation:** Core runs unprivileged; privileged Linux operations route through a minimal helper daemon (`/run/ferrohelm.sock`).
+- **Privilege separation:** Core runs unprivileged; privileged Linux operations route through a minimal helper daemon (`/run/ferrohelm/helper.sock`).
 - **Supply-chain security:** Every downloadable module archive is verified with **SHA-256 + Ed25519 signatures** against pinned keys and declares explicit capabilities in `manifest.json` before extraction.
-- **Zero-server marketplace:** Modules are distributed via a static GitHub Releases registry (`index.json` + signed `.tar.zst` bundles).
+- **Zero-server marketplace:** Modules are distributed via a static GitHub Releases registry (`index-<os>-<arch>.json` + standalone `.tar.gz` bundles).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MODULES.md](docs/MODULES.md) for the full Phase 0 spec and module catalog.
 

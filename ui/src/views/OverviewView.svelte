@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { apiFetch, fmtBytes, fmtDateTime, fmtUptime } from '../lib/api.js';
 
-  let { onNavigate = () => {}, onOpenPalette = () => {} } = $props();
+  let { session = null, onNavigate = () => {}, onOpenPalette = () => {} } = $props();
+  const isAdmin = $derived((session?.role || 'viewer') === 'admin');
 
   let doctor = $state({ score: 0, checks: [], ignored_count: 0 });
   let diag = $state(null);
@@ -65,14 +66,14 @@
     doctor.score >= 85 ? 'var(--ok)' : doctor.score >= 65 ? 'var(--warn)' : 'var(--err)',
   );
 
-  const quickJumps = [
+  const quickJumps = $derived([
     { id: 'specs', title: 'System Specs', sub: 'DMI, CPU, NVMe, NICs' },
     { id: 'vitals', title: 'Live Vitals', sub: 'Smooth real-time charts' },
     { id: 'fleet', title: 'Fleet Watch', sub: 'Multi-node pull hub' },
-    { id: 'terminal', title: 'Terminal', sub: 'Direct PTY console' },
+    ...(isAdmin ? [{ id: 'terminal', title: 'Terminal', sub: 'Direct PTY console' }] : []),
     { id: 'files', title: 'Files', sub: 'Time-Machine .bak diff' },
     { id: 'market', title: 'Modules', sub: 'Signed .tar.gz bundles' },
-  ];
+  ]);
 
   async function loadAll() {
     loading = true;
@@ -125,7 +126,9 @@
   <button class="btn sm" onclick={loadAll} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
   <button class="btn sm" onclick={() => onNavigate('specs')}>System Specs</button>
   <button class="btn sm" onclick={() => onNavigate('vitals')}>Live Vitals</button>
-  <button class="btn sm" onclick={() => onNavigate('terminal')}>Terminal</button>
+  {#if isAdmin}
+    <button class="btn sm" onclick={() => onNavigate('terminal')}>Terminal</button>
+  {/if}
   <button class="btn sm" onclick={onOpenPalette}>Search <span class="kbd">Ctrl+K</span></button>
   {#if diag?.rss_kb}
     <span class="badge ok mono" style="margin-left: auto;">
@@ -243,7 +246,7 @@
   <div class="card">
     <div class="card-head">
       <span class="card-label">Health Checks &amp; Actionable Fixes</span>
-      <button class="btn sm" onclick={() => onNavigate('settings')}>Diagnostics</button>
+      <button class="btn sm" onclick={() => { onNavigate('settings'); setTimeout(() => document.getElementById('fh-diag-card')?.scrollIntoView({ behavior: 'smooth' }), 90); }}>Diagnostics</button>
     </div>
     {#if loading && !doctor.checks?.length}
       <div class="empty mono">Running checks…</div>
@@ -266,7 +269,7 @@
                 <div style="font-size: 11.5px; color: var(--accent); margin-top: 3px;">Fix: {chk.fix}</div>
               {/if}
             </div>
-            {#if chk.status !== 'ok'}
+            {#if chk.status !== 'ok' && isAdmin}
               <button
                 class="btn ghost sm"
                 style="flex-shrink: 0; align-self: center;"
@@ -290,7 +293,9 @@
                       <div style="font-size: 12px; font-weight: 600;">{chk.title}</div>
                       <div class="mono" style="font-size: 11px; color: var(--text-dim);">{chk.detail}</div>
                     </div>
-                    <button class="btn sm" disabled={ignoreBusy} onclick={() => setCheckIgnored(chk.id, false)}>Restore</button>
+                    {#if isAdmin}
+                      <button class="btn sm" disabled={ignoreBusy} onclick={() => setCheckIgnored(chk.id, false)}>Restore</button>
+                    {/if}
                   </div>
                 {/each}
               </div>

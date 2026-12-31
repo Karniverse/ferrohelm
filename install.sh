@@ -65,7 +65,9 @@ cleanup() {
     rm -rf "$TMP_DIR"
   fi
 }
-trap cleanup EXIT INT TERM
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap cleanup EXIT
 
 usage() {
   cat <<'EOF'
@@ -432,6 +434,11 @@ preserve_existing_listen_addr() {
         PORT="$(printf '%s' "$existing_listen" | sed 's/^.*:\([0-9]*\)$/\1/')"
         info "Preserving existing listen address $BIND_HOST:$PORT from ferrohelm.socket"
         ;;
+      [0-9]*)
+        BIND_HOST="0.0.0.0"
+        PORT="$existing_listen"
+        info "Preserving existing listen port $PORT (all interfaces) from ferrohelm.socket"
+        ;;
     esac
   fi
 }
@@ -492,7 +499,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
 LockPersonality=true
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 UMask=0077
 ReadWritePaths=$DATA_DIR -/run/ferrohelm
 
@@ -791,6 +798,10 @@ main() {
   [ -n "$extracted_dir" ] && [ -f "$extracted_dir/ferrohelm" ] \
     || die "archive layout unexpected (missing ferrohelm binary)"
 
+  if [ "$INSTALL_HELPER" -eq 1 ]; then
+    [ -f "$extracted_dir/ferrohelm-helper" ] || die "archive missing ferrohelm-helper (pass --no-helper to skip)"
+  fi
+
   ensure_system_user
 
   if has_systemd; then
@@ -804,7 +815,6 @@ main() {
     install -m 0755 "$extracted_dir/fh-sign" "$PREFIX/fh-sign"
   fi
   if [ "$INSTALL_HELPER" -eq 1 ]; then
-    [ -f "$extracted_dir/ferrohelm-helper" ] || die "archive missing ferrohelm-helper (pass --no-helper to skip)"
     install -m 0755 "$extracted_dir/ferrohelm-helper" "$PREFIX/ferrohelm-helper"
   fi
   ok "Installed binaries into $PREFIX"

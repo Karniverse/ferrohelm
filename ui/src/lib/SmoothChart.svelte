@@ -290,9 +290,10 @@
 
   function stepAnimation() {
     rafId = 0;
-    if (document.hidden) {
-      displaySeries = series.map((s) => (s.data || []).map((v) => (Number.isFinite(v) ? v : 0)));
+    if (document.hidden || document.documentElement.getAttribute('data-motion') === 'reduced') {
+      displaySeries = series.map((s) => (s.data || []).map((v) => (Number.isFinite(Number(v)) ? Number(v) : 0)));
       displayMax = targetMax;
+      if (!document.hidden) draw();
       return;
     }
 
@@ -404,7 +405,10 @@
       ro.observe(wrapEl);
     }
     themeObs = new MutationObserver(() => draw());
-    themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    themeObs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-accent', 'data-motion'],
+    });
     displayMax = fixedMax != null ? fixedMax : minMax;
     targetMax = displayMax;
     schedule();

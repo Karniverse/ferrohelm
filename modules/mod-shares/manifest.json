@@ -2,7 +2,7 @@
   "id": "shares",
   "name": "File Shares",
   "version": "0.1.0",
-  "description": "Inspect and manage Samba (smb.conf w/ testparm rollback) and NFS (/etc/exports) on Linux, or SMB shares on Windows (0 MB idle).",
+  "description": "Visually manage Samba shares (smb.conf w/ testparm rollback) and NFS exports (/etc/exports) with raw config fallback on Linux, or inspect SMB shares on Windows (0 MB idle).",
   "protocol_version": 1,
   "tier": "external",
   "os": ["linux", "windows"],

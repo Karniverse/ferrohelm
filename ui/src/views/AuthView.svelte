@@ -193,6 +193,53 @@
     }
   }
 
+  let resetTarget = $state(null); // { id, username }
+  let resetPassword = $state('');
+  let resetBusy = $state(false);
+  let roleBusyId = $state('');
+
+  async function updateUserRole(u, role) {
+    if (u.role === role) return;
+    roleBusyId = u.id;
+    err = '';
+    msg = '';
+    try {
+      await apiFetch(`/api/auth/users/${encodeURIComponent(u.id)}`, {
+        method: 'PATCH',
+        json: { role },
+      });
+      msg = `Updated "${u.username}" role to ${role} (existing sessions & API tokens revoked).`;
+      await loadAll();
+    } catch (ex) {
+      err = ex.message;
+      await loadAll();
+    } finally {
+      roleBusyId = '';
+    }
+  }
+
+  async function submitResetPassword(e) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    resetBusy = true;
+    err = '';
+    msg = '';
+    try {
+      await apiFetch(`/api/auth/users/${encodeURIComponent(resetTarget.id)}`, {
+        method: 'PATCH',
+        json: { password: resetPassword },
+      });
+      msg = `Password reset for "${resetTarget.username}" (existing sessions & API tokens revoked).`;
+      resetTarget = null;
+      resetPassword = '';
+      await loadAll();
+    } catch (ex) {
+      err = ex.message;
+    } finally {
+      resetBusy = false;
+    }
+  }
+
   async function toggleDisableUser(u) {
     err = '';
     try {
@@ -372,9 +419,9 @@
       <span class="card-label">Users &amp; RBAC ({users.length})</span>
       <span class="badge accent">admin / operator / viewer</span>
     </div>
-    <form onsubmit={addUser} style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;">
-      <input class="input" style="max-width: 160px;" bind:value={newUser.username} placeholder="Username" required />
-      <input class="input" style="max-width: 180px;" type="password" minlength="8" bind:value={newUser.password} placeholder="Password (8+ chars)" required />
+    <form onsubmit={addUser} autocomplete="off" style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;">
+      <input class="input" style="max-width: 160px;" name="fh-new-user" autocomplete="off" bind:value={newUser.username} placeholder="Username" required />
+      <input class="input" style="max-width: 180px;" name="fh-new-pass" type="password" autocomplete="new-password" minlength="8" bind:value={newUser.password} placeholder="Password (8+ chars)" required />
       <select class="select" style="max-width: 120px;" bind:value={newUser.role}>
         <option value="viewer">viewer</option>
         <option value="operator">operator</option>
@@ -382,6 +429,14 @@
       </select>
       <button class="btn primary sm" type="submit">Add User</button>
     </form>
+    {#if resetTarget}
+      <form onsubmit={submitResetPassword} autocomplete="off" class="alert" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-color:var(--accent);background:var(--accent-soft);margin-bottom:10px;">
+        <span style="font-size:12.5px;">Reset password for <strong class="mono">{resetTarget.username}</strong>:</span>
+        <input class="input" style="max-width:210px;" type="password" autocomplete="new-password" minlength="8" bind:value={resetPassword} placeholder="New password (8+ chars)" required />
+        <button class="btn primary sm" type="submit" disabled={resetBusy}>{resetBusy ? 'Saving…' : 'Set Password'}</button>
+        <button class="btn sm" type="button" onclick={() => { resetTarget = null; resetPassword = ''; }}>Cancel</button>
+      </form>
+    {/if}
     <div class="table-wrap">
       <table>
         <thead><tr><th>User</th><th>Role</th><th>2FA</th><th>Status</th><th>Actions</th></tr></thead>
@@ -389,10 +444,24 @@
           {#each users as u (u.id)}
             <tr>
               <td class="mono">{u.username}</td>
-              <td><span class="badge accent">{u.role}</span></td>
+              <td>
+                <select
+                  class="select mono"
+                  style="padding: 3px 6px; font-size: 11.5px; width: 108px;"
+                  aria-label={`Role for ${u.username}`}
+                  value={u.role}
+                  disabled={roleBusyId === u.id}
+                  onchange={(e) => updateUserRole(u, e.currentTarget.value)}
+                >
+                  <option value="viewer">viewer</option>
+                  <option value="operator">operator</option>
+                  <option value="admin">admin</option>
+                </select>
+              </td>
               <td><span class={`badge ${u.totp_enabled ? 'ok' : ''}`}>{u.totp_enabled ? 'on' : 'off'}</span></td>
               <td><span class={`badge ${u.disabled ? 'err' : 'ok'}`}>{u.disabled ? 'disabled' : 'active'}</span></td>
-              <td style="display: flex; gap: 5px;">
+              <td style="display: flex; gap: 5px; flex-wrap: wrap;">
+                <button class="btn sm" onclick={() => { resetTarget = { id: u.id, username: u.username }; resetPassword = ''; }}>Reset PW</button>
                 <button class="btn sm" onclick={() => toggleDisableUser(u)}>{u.disabled ? 'Enable' : 'Disable'}</button>
                 <button class="btn danger sm" onclick={() => removeUser(u)}>Delete</button>
               </td>

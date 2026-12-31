@@ -524,7 +524,14 @@ async fn diagnostics(State(state): State<AppState>) -> Json<Value> {
 }
 
 #[cfg(feature = "mod-market")]
-async fn support_bundle(State(state): State<AppState>) -> Response {
+async fn support_bundle(
+    State(state): State<AppState>,
+    #[cfg(feature = "mod-auth")] Extension(session): Extension<Session>,
+) -> Response {
+    #[cfg(feature = "mod-auth")]
+    if let Err(r) = require_min_role(&session, Role::Admin) {
+        return r;
+    }
     let sock = state.config.helper_socket.clone();
     let audit = state.audit_snapshot();
     let chain = state.verify_audit_chain();

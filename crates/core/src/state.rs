@@ -182,8 +182,11 @@ impl AppState {
         self.idle_exit_secs
             .store(s.idle_exit_secs, Ordering::Relaxed);
         self.idle_notify.notify_one();
-        self.secure_cookie
-            .store(s.secure_cookie || self.config.tls_active, Ordering::Relaxed);
+        let cli_secure = self.config.cli_overrides.iter().any(|c| c == "secure_cookie");
+        self.secure_cookie.store(
+            s.secure_cookie || self.config.tls_active || cli_secure,
+            Ordering::Relaxed,
+        );
         #[cfg(feature = "mod-market")]
         self.modules.set_default_idle_secs(s.mod_idle_secs);
         if let Ok(mut guard) = self.settings.lock() {

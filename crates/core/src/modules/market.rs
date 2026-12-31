@@ -16,6 +16,22 @@ use std::process::Command;
 use crate::modules::auth::{Role, Session, require_min_role};
 
 const MAX_BUNDLE_BYTES: usize = 32 * 1024 * 1024;
+const OFFICIAL_RELEASES_PREFIX: &str =
+    "https://github.com/Karniverse/ferrohelm/releases/download/";
+
+fn default_github_registry_url() -> String {
+    let os = crate::modules::runner::current_os();
+    let arch = crate::modules::runner::current_arch();
+    let os_s = match os {
+        ferrohelm_sdk::PlatformOs::Linux => "linux",
+        ferrohelm_sdk::PlatformOs::Windows => "windows",
+    };
+    let arch_s = match arch {
+        ferrohelm_sdk::Arch::X86_64 => "x86_64",
+        ferrohelm_sdk::Arch::Aarch64 => "aarch64",
+    };
+    format!("{OFFICIAL_RELEASES_PREFIX}beta/index-{os_s}-{arch_s}.json")
+}
 
 fn validate_https_url(url: &str) -> Result<String, String> {
     let trimmed = url.trim();
@@ -50,8 +66,10 @@ fn fetch_https_bytes(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
         "=https",
         "--proto-redir",
         "=https",
+        "--connect-timeout",
+        "10",
         "--max-time",
-        "20",
+        "60",
         "--max-filesize",
         &max_bytes.to_string(),
         &clean,
@@ -136,7 +154,8 @@ async fn market_index(State(state): State<AppState>) -> Json<serde_json::Value> 
         "catalog": catalog,
         "module_categories": state.settings_snapshot().module_categories,
         "sidebar_categories": crate::modules::settings::VALID_CATEGORIES,
-        "registry_note": "Upload a signed .tar.gz bundle (built with fh-sign pack) below. Every bundle is SHA-256 + Ed25519 verified against trusted public keys before extraction. Modules spawn on demand and auto-exit when idle (0 MB RSS)."
+        "default_registry_url": default_github_registry_url(),
+        "registry_note": "Install one-click from GitHub Releases below, or drop a signed .tar.gz + .meta.json bundle (from GitHub Releases Assets or scripts/pack-modules.{sh,ps1}). Modules spawn on demand and auto-exit when idle (0 MB RSS)."
     }))
 }
 
@@ -319,7 +338,13 @@ async fn proxy_module(
     let is_mutating = !matches!(method, Method::GET | Method::HEAD);
     #[cfg(feature = "mod-auth")]
     if is_mutating {
-        let min_role = if id == "packages" { Role::Admin } else { Role::Operator };
+        // Privileged or state-mutating external modules require Admin role.
+        let min_role = match id.as_str() {
+            "services" | "firewall" | "packages" | "power" | "storage" | "users" | "scheduler"
+            | "web-proxy" | "shares" | "dns" | "mail" | "apps" | "vms" | "tunnels" | "scripts"
+            | "alerts" | "backups" | "metrics-history" => Role::Admin,
+            _ => Role::Operator,
+        };
         if let Err(r) = require_min_role(&session, min_role) {
             return r;
         }
@@ -333,7 +358,10 @@ async fn proxy_module(
     let body_json: serde_json::Value = if body.is_empty() {
         serde_json::Value::Null
     } else {
-        serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null)
+        match serde_json::from_slice(&body) {
+            Ok(v) => v,
+            Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("invalid JSON body: {e}")),
+        }
     };
     let clean_path = format!("/{}", subpath.trim_start_matches('/'));
     let mgr = state.modules.clone();
@@ -354,13 +382,24 @@ async fn proxy_module(
                 .and_then(|v| v.as_u64())
                 .and_then(|c| StatusCode::from_u16(c as u16).ok())
                 .unwrap_or(StatusCode::OK);
-            if is_mutating && id_log == "packages" && code.is_success() {
-                state.record_audit(&actor, format!("packages.{}", path_log.trim_start_matches('/')), "Executed via ferrohelm-helper");
+            if is_mutating && code.is_success() {
+                state.record_audit(
+                    &actor,
+                    format!("{id_log}.{}", path_log.trim_start_matches('/').replace('/', ".")),
+                    format!("Module mutation ({})", code.as_u16()),
+                );
             }
             let payload = val.get("body").cloned().unwrap_or(val);
             (code, Json(payload)).into_response()
         }
-        Err(e) => json_err(StatusCode::BAD_GATEWAY, e),
+        Err(e) => {
+            let status = if e.contains("is not installed") || e.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            json_err(status, e)
+        }
     }
 }
 
@@ -382,14 +421,23 @@ pub async fn serve_module_ui(
     }
 }
 
-async fn fetch_registry(State(state): State<AppState>) -> Response {
-    let reg_url = state.settings_snapshot().registry_url;
-    if reg_url.trim().is_empty() {
-        return json_err(
-            StatusCode::BAD_REQUEST,
-            "Configure an HTTPS Registry URL in Settings first.",
-        );
-    }
+#[derive(Deserialize, Default)]
+struct RegistryQuery {
+    source: Option<String>,
+}
+
+async fn fetch_registry(
+    State(state): State<AppState>,
+    Query(q): Query<RegistryQuery>,
+) -> Response {
+    let custom_url = state.settings_snapshot().registry_url;
+    let use_github = q.source.as_deref() == Some("github") || custom_url.trim().is_empty();
+    let reg_url = if use_github {
+        default_github_registry_url()
+    } else {
+        custom_url.trim().to_string()
+    };
+    let url_for_resp = reg_url.clone();
     let res = tokio::task::spawn_blocking(move || {
         let bytes = fetch_https_bytes(&reg_url, 1024 * 1024)?;
         serde_json::from_slice::<RegistryIndex>(&bytes)
@@ -410,6 +458,7 @@ async fn fetch_registry(State(state): State<AppState>) -> Response {
                 .collect();
             Json(serde_json::json!({
                 "schema_version": idx.schema_version,
+                "source_url": url_for_resp,
                 "modules": compatible,
             }))
             .into_response()
@@ -422,7 +471,10 @@ async fn fetch_registry(State(state): State<AppState>) -> Response {
 struct RemoteInstallPayload {
     url: String,
     sha256: String,
+    #[serde(default)]
     signature: String,
+    #[serde(default)]
+    allow_unsigned_official: bool,
     category: Option<String>,
 }
 
@@ -492,9 +544,20 @@ async fn install_remote(
     }
 
     let mgr = state.modules.clone();
+    let allow_unsigned = body.allow_unsigned_official;
+    let url_check = body.url.clone();
+    let sha_check = body.sha256.clone();
+    let sig_check = body.signature.clone();
     let res = tokio::task::spawn_blocking(move || {
-        let bytes = fetch_https_bytes(&body.url, MAX_BUNDLE_BYTES)?;
-        mgr.install_bundle(&bytes, &body.sha256, &body.signature)
+        let bytes = fetch_https_bytes(&url_check, MAX_BUNDLE_BYTES)?;
+        if sig_check.trim().is_empty() {
+            if !allow_unsigned || !url_check.starts_with(OFFICIAL_RELEASES_PREFIX) {
+                return Err("Ed25519 signature required (add trusted key or use official GitHub Releases opt-in)".into());
+            }
+            mgr.install_bundle_sha256_only(&bytes, &sha_check)
+        } else {
+            mgr.install_bundle(&bytes, &sha_check, &sig_check)
+        }
     })
     .await
     .map_err(|e| format!("remote install task failed: {e}"))

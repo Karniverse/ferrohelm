@@ -2,7 +2,7 @@
   "id": "storage",
   "name": "Storage",
   "version": "0.1.0",
-  "description": "Inspect disks, partitions, mounts, fstab, and drive health. Spawns on demand (0 MB idle).",
+  "description": "Inspect disks, partition trees, unmounted drives, mounts, fstab, and drive health. Spawns on demand (0 MB idle).",
   "protocol_version": 1,
   "tier": "external",
   "os": ["linux", "windows"],

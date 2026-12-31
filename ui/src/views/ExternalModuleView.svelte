@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { apiFetch, fmtBytes } from '../lib/api.js';
 
-  let { modId, modVersion, uiEntry = 'ui.js', onRefreshModules = () => {} } = $props();
+  let { modId, modVersion, uiEntry = 'ui.js', role = 'viewer', onRefreshModules = () => {} } = $props();
   let host = $state(null);
   let loadErr = $state('');
 
@@ -11,6 +11,7 @@
     const id = modId;
     const ver = modVersion;
     const entry = uiEntry || 'ui.js';
+    const userRole = role || 'viewer';
     if (!el || !id) return;
 
     let cleanup = null;
@@ -18,7 +19,11 @@
 
     untrack(() => {
       loadErr = '';
-      el.innerHTML = `<div class="empty mono">Loading ${id} module UI…</div>`;
+      el.innerHTML = '';
+      const loadingDiv = document.createElement('div');
+      loadingDiv.className = 'empty mono';
+      loadingDiv.textContent = `Loading ${id} module UI…`;
+      el.appendChild(loadingDiv);
 
       (async () => {
         try {
@@ -32,6 +37,7 @@
           const ret = esMod.mount(el, {
             apiFetch,
             fmtBytes,
+            role: userRole,
             onRefreshModules: () => onRefreshModules(),
           });
           if (typeof ret === 'function') cleanup = ret;

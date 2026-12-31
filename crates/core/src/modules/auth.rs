@@ -553,6 +553,16 @@ impl AuthStore {
             ct_eq(t.token_hash_hex.as_bytes(), hash_hex.as_bytes())
                 && (t.expires_at_ms == 0 || t.expires_at_ms > now)
         })?;
+        let owner_id = inner.config.tokens[idx].user_id.clone();
+        // Reject tokens belonging to deleted or disabled users.
+        let owner_active = inner
+            .config
+            .users
+            .iter()
+            .any(|u| u.id == owner_id && !u.disabled);
+        if !owner_active {
+            return None;
+        }
         let t = &mut inner.config.tokens[idx];
         t.last_used_ms = now;
         Some(Session {
@@ -993,16 +1003,30 @@ async fn login_totp(
     Json(body): Json<TotpLoginPayload>,
 ) -> Response {
     let now = unix_ms();
+    let req_ip = addr.ip().to_string();
+    let mfa_rate_key = format!("mfa:{req_ip}");
     let challenge_key = hash_token_raw(body.mfa_challenge.trim());
     let (user, ch_ip) = {
         let Ok(mut inner) = state.auth.inner.lock() else {
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Auth lock error");
         };
+        if let Some(secs) = AuthStore::check_rate_limit(&mut inner, &mfa_rate_key, now) {
+            let mut r = json_err(
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("Too many failed 2FA attempts. Retry in {secs}s."),
+            );
+            if let Ok(hv) = HeaderValue::from_str(&secs.to_string()) {
+                r.headers_mut().insert(header::RETRY_AFTER, hv);
+            }
+            return r;
+        }
         let Some(ch) = inner.challenges.remove(&challenge_key) else {
+            AuthStore::record_fail(&mut inner, mfa_rate_key, now);
             return json_err(StatusCode::UNAUTHORIZED, "Invalid or expired MFA challenge");
         };
-        if ch.expires_at_ms <= now {
-            return json_err(StatusCode::UNAUTHORIZED, "MFA challenge expired");
+        if ch.expires_at_ms <= now || ch.ip != req_ip {
+            AuthStore::record_fail(&mut inner, mfa_rate_key, now);
+            return json_err(StatusCode::UNAUTHORIZED, "MFA challenge expired or IP mismatch");
         }
         let Some(u) = inner
             .config
@@ -1035,7 +1059,10 @@ async fn login_totp(
     }
 
     if matched_step.is_none() {
-        state.record_audit(&user.username, "auth.mfa_failed", format!("Invalid TOTP from {}", addr.ip()));
+        if let Ok(mut inner) = state.auth.inner.lock() {
+            AuthStore::record_fail(&mut inner, mfa_rate_key, unix_ms());
+        }
+        state.record_audit(&user.username, "auth.mfa_failed", format!("Invalid TOTP from {req_ip}"));
         return json_err(StatusCode::UNAUTHORIZED, "Invalid 2FA or recovery code");
     }
 
@@ -1043,6 +1070,7 @@ async fn login_totp(
         let Ok(mut inner) = state.auth.inner.lock() else {
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Auth lock error");
         };
+        inner.rate_limit.remove(&mfa_rate_key);
         if let Some(u) = inner.config.users.iter_mut().find(|u| u.id == user.id) {
             if let Some(ref mut t) = u.totp {
                 if let Some(st) = matched_step {
@@ -1111,6 +1139,9 @@ async fn change_password(State(state): State<AppState>, req: Request) -> Respons
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "Password change requires an interactive session");
+    }
     let bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
         Ok(b) => b,
         Err(_) => return json_err(StatusCode::BAD_REQUEST, "Invalid body"),
@@ -1153,8 +1184,10 @@ async fn change_password(State(state): State<AppState>, req: Request) -> Respons
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Persist error: {e}"));
         }
         AuthStore::revoke_user_sessions(&mut inner, &sess.user_id);
+        inner.config.tokens.retain(|t| t.user_id != sess.user_id);
+        let _ = AuthStore::persist(&state.auth.path, &inner.config);
     }
-    state.record_audit(&sess.username, "auth.password_changed", "Password updated; sessions revoked");
+    state.record_audit(&sess.username, "auth.password_changed", "Password updated; sessions and API tokens revoked");
     Json(serde_json::json!({ "ok": true, "reauth_required": true })).into_response()
 }
 
@@ -1162,6 +1195,29 @@ async fn totp_setup(State(state): State<AppState>, req: Request) -> Response {
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "2FA setup requires an interactive session");
+    }
+    let already_enabled = state
+        .auth
+        .inner
+        .lock()
+        .ok()
+        .and_then(|inner| {
+            inner
+                .config
+                .users
+                .iter()
+                .find(|u| u.id == sess.user_id)
+                .and_then(|u| u.totp.as_ref().map(|t| t.enabled))
+        })
+        .unwrap_or(false);
+    if already_enabled {
+        return json_err(
+            StatusCode::CONFLICT,
+            "2FA is already enabled. Disable it with your password and current TOTP code first.",
+        );
+    }
     let mut raw = [0u8; 20];
     OsRng.fill_bytes(&mut raw);
     let secret_b32 = base32_encode(&raw);
@@ -1188,6 +1244,9 @@ async fn totp_confirm(State(state): State<AppState>, req: Request) -> Response {
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "2FA confirmation requires an interactive session");
+    }
     let bytes = match axum::body::to_bytes(req.into_body(), 4096).await {
         Ok(b) => b,
         Err(_) => return json_err(StatusCode::BAD_REQUEST, "Invalid body"),
@@ -1243,6 +1302,9 @@ async fn totp_disable(State(state): State<AppState>, req: Request) -> Response {
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "Disabling 2FA requires an interactive session");
+    }
     let bytes = match axum::body::to_bytes(req.into_body(), 4096).await {
         Ok(b) => b,
         Err(_) => return json_err(StatusCode::BAD_REQUEST, "Invalid body"),
@@ -1369,6 +1431,9 @@ async fn create_user(State(state): State<AppState>, req: Request) -> Response {
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "User creation requires an interactive admin session");
+    }
     if let Err(r) = require_min_role(&sess, Role::Admin) {
         return r;
     }
@@ -1424,6 +1489,9 @@ async fn update_user(
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "User updates require an interactive admin session");
+    }
     if let Err(r) = require_min_role(&sess, Role::Admin) {
         return r;
     }
@@ -1435,6 +1503,9 @@ async fn update_user(
         Ok(v) => v,
         Err(e) => return json_err(StatusCode::BAD_REQUEST, format!("Invalid JSON: {e}")),
     };
+    let reset_pw = body.password.is_some();
+    let new_role = body.role;
+    let new_disabled = body.disabled;
     let new_hash = if let Some(pw) = body.password {
         if pw.len() < 8 {
             return json_err(StatusCode::BAD_REQUEST, "Password must be at least 8 characters");
@@ -1447,7 +1518,7 @@ async fn update_user(
         None
     };
 
-    let target_name = {
+    let (target_name, changes) = {
         let Ok(mut inner) = state.auth.inner.lock() else {
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Auth lock error");
         };
@@ -1462,29 +1533,51 @@ async fn update_user(
         };
         let cur_is_admin = inner.config.users[idx].role == Role::Admin && !inner.config.users[idx].disabled;
         let would_remove_admin = cur_is_admin
-            && (body.role.map(|r| r != Role::Admin).unwrap_or(false)
-                || body.disabled.unwrap_or(false));
+            && (new_role.map(|r| r != Role::Admin).unwrap_or(false)
+                || new_disabled.unwrap_or(false));
         if would_remove_admin && active_admins <= 1 {
             return json_err(StatusCode::BAD_REQUEST, "Cannot demote or disable the last active admin");
         }
+        let mut parts = Vec::new();
         let u = &mut inner.config.users[idx];
-        if let Some(r) = body.role {
-            u.role = r;
+        if let Some(r) = new_role {
+            if u.role != r {
+                parts.push(format!("role {} -> {}", u.role.as_str(), r.as_str()));
+                u.role = r;
+            }
         }
-        if let Some(d) = body.disabled {
-            u.disabled = d;
+        if let Some(d) = new_disabled {
+            if u.disabled != d {
+                parts.push(if d { "disabled".into() } else { "enabled".into() });
+                u.disabled = d;
+            }
         }
         if let Some(h) = new_hash {
+            parts.push("password reset".into());
             u.password_hash = h;
         }
         let name = u.username.clone();
+        // Always revoke existing sessions AND API tokens on role change, disable, or password reset.
+        AuthStore::revoke_user_sessions(&mut inner, &id);
+        inner.config.tokens.retain(|t| t.user_id != id);
         if let Err(e) = AuthStore::persist(&state.auth.path, &inner.config) {
             return json_err(StatusCode::INTERNAL_SERVER_ERROR, format!("Persist error: {e}"));
         }
-        AuthStore::revoke_user_sessions(&mut inner, &id);
-        name
+        (name, parts)
     };
-    state.record_audit(&sess.username, "auth.user_update", format!("Updated {target_name}"));
+    let action = if reset_pw && new_role.is_none() && new_disabled.is_none() {
+        "auth.user_password_reset"
+    } else if new_role.is_some() && !reset_pw && new_disabled.is_none() {
+        "auth.user_role_change"
+    } else {
+        "auth.user_update"
+    };
+    let detail = if changes.is_empty() {
+        format!("Updated {target_name}")
+    } else {
+        format!("Updated {target_name}: {}", changes.join(", "))
+    };
+    state.record_audit(&sess.username, action, detail);
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
@@ -1496,6 +1589,9 @@ async fn delete_user(
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "User deletion requires an interactive admin session");
+    }
     if let Err(r) = require_min_role(&sess, Role::Admin) {
         return r;
     }
@@ -1562,6 +1658,9 @@ async fn create_token(State(state): State<AppState>, req: Request) -> Response {
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
     };
+    if sess.via_token {
+        return json_err(StatusCode::FORBIDDEN, "Minting tokens requires an interactive session");
+    }
     if let Err(r) = require_min_role(&sess, Role::Operator) {
         return r;
     }
@@ -1654,16 +1753,38 @@ async fn delete_token(
     }
 }
 
-async fn audit_log(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "events": state.audit_snapshot() }))
+async fn audit_log(State(state): State<AppState>, req: Request) -> Response {
+    let Some(sess) = req.extensions().get::<Session>().cloned() else {
+        return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    if let Err(r) = require_min_role(&sess, Role::Admin) {
+        return r;
+    }
+    Json(serde_json::json!({ "events": state.audit_snapshot() })).into_response()
 }
 
-async fn audit_verify(State(state): State<AppState>) -> Json<serde_json::Value> {
+async fn audit_verify(State(state): State<AppState>, req: Request) -> Response {
+    let Some(sess) = req.extensions().get::<Session>().cloned() else {
+        return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    if let Err(r) = require_min_role(&sess, Role::Admin) {
+        return r;
+    }
     let (ok, count, detail) = state.verify_audit_chain();
-    Json(serde_json::json!({ "ok": ok, "verified_count": count, "error": detail }))
+    Json(serde_json::json!({ "ok": ok, "verified_count": count, "error": detail })).into_response()
 }
 
-async fn audit_export(State(state): State<AppState>, Query(q): Query<ExportQuery>) -> Response {
+async fn audit_export(
+    State(state): State<AppState>,
+    Query(q): Query<ExportQuery>,
+    req: Request,
+) -> Response {
+    let Some(sess) = req.extensions().get::<Session>().cloned() else {
+        return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    if let Err(r) = require_min_role(&sess, Role::Admin) {
+        return r;
+    }
     match q.format.as_deref().unwrap_or("json") {
         "csv" => (
             StatusCode::OK,

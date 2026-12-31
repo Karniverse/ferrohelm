@@ -221,10 +221,10 @@ async fn kill_process(
     #[cfg(not(feature = "mod-auth"))]
     let actor = "local".to_string();
 
-    if pid <= 1 || pid == std::process::id() {
+    if pid <= 1 || pid == std::process::id() || pid > i32::MAX as u32 {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Refusing to kill PID <= 1 or FerroHelm's own PID" })),
+            Json(serde_json::json!({ "error": "Refusing to kill invalid, PID <= 1, or FerroHelm's own PID" })),
         )
             .into_response();
     }

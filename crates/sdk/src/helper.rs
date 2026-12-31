@@ -83,6 +83,69 @@ pub enum PowerVerb {
     Poweroff,
 }
 
+/// Firewall protocol selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallProto {
+    Any,
+    Tcp,
+    Udp,
+}
+
+/// Firewall rule action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallRuleAction {
+    Allow,
+    Deny,
+    Reject,
+    Limit,
+}
+
+/// Firewall default policy direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FirewallDirection {
+    Incoming,
+    Outgoing,
+}
+
+/// Allowlisted `ufw` firewall management operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case")]
+pub enum FirewallOp {
+    Status,
+    Enable,
+    Disable,
+    SetDefault {
+        direction: FirewallDirection,
+        action: FirewallRuleAction,
+    },
+    AddRule {
+        port: String,
+        proto: FirewallProto,
+        action: FirewallRuleAction,
+        #[serde(default)]
+        from: Option<String>,
+        #[serde(default)]
+        comment: Option<String>,
+    },
+    DeleteRule {
+        rule_num: u32,
+    },
+}
+
+/// Async package manager job selector.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PackageJobKind {
+    Update,
+    Upgrade {
+        #[serde(default)]
+        packages: Vec<String>,
+    },
+}
+
 /// Explicit allowlisted operations executable by `ferrohelm-helper`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -105,6 +168,9 @@ pub enum HelperOp {
         validator: Option<ConfigValidator>,
     },
     FirewallList,
+    FirewallAction {
+        action: FirewallOp,
+    },
     MailQueueAction {
         queue_id: String,
         action: MailQueueVerb,
@@ -128,11 +194,89 @@ pub enum HelperOp {
         #[serde(default)]
         packages: Vec<String>,
     },
+    PackageJobStart {
+        job: PackageJobKind,
+    },
+    PackageJobStatus {
+        #[serde(default)]
+        job_id: Option<String>,
+    },
     ProcessSignal {
         pid: u32,
         #[serde(default)]
         force: bool,
     },
+}
+
+/// Validates a firewall port or port range (`1..=65535` or `start:end`).
+pub fn validate_firewall_port(port: &str) -> Result<(), &'static str> {
+    let p = port.trim();
+    if p.is_empty() || p.len() > 11 {
+        return Err("port must be 1-65535 or start:end");
+    }
+    if let Some((a, b)) = p.split_once(':') {
+        if b.contains(':') {
+            return Err("invalid port range");
+        }
+        let sa: u16 = a.parse().map_err(|_| "invalid start port")?;
+        let sb: u16 = b.parse().map_err(|_| "invalid end port")?;
+        if sa == 0 || sb == 0 || sa >= sb {
+            return Err("port range must satisfy 1 <= start < end <= 65535");
+        }
+        Ok(())
+    } else {
+        let n: u16 = p.parse().map_err(|_| "invalid port number")?;
+        if n == 0 {
+            return Err("port must be 1-65535");
+        }
+        Ok(())
+    }
+}
+
+/// Validates an optional firewall source address (`any`, IP, or IP/CIDR).
+pub fn validate_firewall_from(from: &str) -> Result<(), &'static str> {
+    let f = from.trim();
+    if f.is_empty() || f.eq_ignore_ascii_case("any") {
+        return Ok(());
+    }
+    if let Some((ip_s, mask_s)) = f.split_once('/') {
+        let ip: std::net::IpAddr = ip_s.parse().map_err(|_| "invalid source IP in CIDR")?;
+        let mask: u8 = mask_s.parse().map_err(|_| "invalid CIDR prefix length")?;
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        if mask > max {
+            return Err("CIDR prefix out of range");
+        }
+        Ok(())
+    } else {
+        let _: std::net::IpAddr = f.parse().map_err(|_| "invalid source IP address")?;
+        Ok(())
+    }
+}
+
+/// Validates an optional firewall rule comment (safe printable ASCII, max 64 chars).
+pub fn validate_firewall_comment(comment: &str) -> Result<(), &'static str> {
+    if comment.len() > 64 {
+        return Err("comment must be at most 64 characters");
+    }
+    if !comment
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'.' | b'_' | b'-' | b':' | b'/' | b'(' | b')'))
+    {
+        return Err("comment contains disallowed characters");
+    }
+    Ok(())
+}
+
+/// Rejects reading sensitive private key / credential files inside allowlisted config dirs.
+pub fn is_sensitive_key_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".key")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".p12")
+        || lower.ends_with(".pfx")
+        || lower.ends_with("/rndc.key")
+        || lower.contains("/private/")
+        || lower.ends_with(".secret")
 }
 
 /// Validates a PID before sending `SIGTERM`/`SIGKILL` from `ferrohelm-helper`.
@@ -374,5 +518,24 @@ mod tests {
         assert!(validate_signal_pid(200, 200, 100).is_err());
         assert!(validate_signal_pid(100, 200, 100).is_err());
         assert!(validate_signal_pid(42, 200, 0).is_ok());
+    }
+
+    #[test]
+    fn firewall_and_key_path_validation() {
+        assert!(validate_firewall_port("22").is_ok());
+        assert!(validate_firewall_port("8000:8010").is_ok());
+        assert!(validate_firewall_port("0").is_err());
+        assert!(validate_firewall_port("9000:8000").is_err());
+        assert!(validate_firewall_port("22;id").is_err());
+        assert!(validate_firewall_from("any").is_ok());
+        assert!(validate_firewall_from("192.168.1.0/24").is_ok());
+        assert!(validate_firewall_from("::1").is_ok());
+        assert!(validate_firewall_from("192.168.1.0/33").is_err());
+        assert!(validate_firewall_from("1.2.3.4;rm").is_err());
+        assert!(validate_firewall_comment("Allow LAN SSH (v4)").is_ok());
+        assert!(validate_firewall_comment("bad\"quote").is_err());
+        assert!(is_sensitive_key_path("/etc/bind/rndc.key"));
+        assert!(is_sensitive_key_path("/etc/nginx/ssl/privkey.pem"));
+        assert!(!is_sensitive_key_path("/etc/nginx/nginx.conf"));
     }
 }

@@ -3,7 +3,8 @@
   import { apiFetch } from '../lib/api.js';
   import { SIDEBAR_CATEGORIES, moduleCategory, moduleIcon } from '../lib/prefs.js';
 
-  let { onRefreshModules = () => {}, onOpenModule = () => {}, onCategoriesChanged = () => {} } = $props();
+  let { session = null, onRefreshModules = () => {}, onOpenModule = () => {}, onCategoriesChanged = () => {} } = $props();
+  const isAdmin = $derived((session?.role || 'viewer') === 'admin');
 
   let builtin = $state([]);
   let installed = $state([]);
@@ -24,18 +25,23 @@
   let search = $state('');
   let activeCategory = $state('all');
   let registryModules = $state([]);
+  let registrySourceUrl = $state('');
+  let defaultRegistryUrl = $state('');
+  let allowUnsignedOfficial = $state(true);
   let regBusy = $state(false);
   let busy = $state(false);
   let pendingConfirm = $state(null); // { kind: 'key'|'mod', id, label }
 
-  async function fetchRegistry() {
+  async function fetchRegistry(source = '') {
     regBusy = true;
     err = '';
     msg = '';
     try {
-      const data = await apiFetch('/api/market/registry');
+      const qs = source ? `?source=${encodeURIComponent(source)}` : '';
+      const data = await apiFetch(`/api/market/registry${qs}`);
       registryModules = data.modules || [];
-      msg = `Fetched ${registryModules.length} compatible module(s) from registry.`;
+      registrySourceUrl = data.source_url || '';
+      msg = `Loaded ${registryModules.length} compatible module(s) from ${source === 'github' ? 'GitHub Releases' : 'registry'}.`;
     } catch (ex) {
       err = ex.message;
     } finally {
@@ -50,9 +56,15 @@
     try {
       const res = await apiFetch('/api/market/install-remote', {
         method: 'POST',
-        json: { url: item.url, sha256: item.sha256, signature: item.signature, category: installCategory || undefined },
+        json: {
+          url: item.url,
+          sha256: item.sha256,
+          signature: item.signature || '',
+          allow_unsigned_official: !item.signature && allowUnsignedOfficial,
+          category: installCategory || undefined,
+        },
       });
-      msg = `Verified & installed "${res.manifest.id}" v${res.manifest.version} from registry.`;
+      msg = `Installed "${res.manifest.id}" v${res.manifest.version} from registry.`;
       await load();
       onCategoriesChanged();
     } catch (ex) {
@@ -71,6 +83,7 @@
       trustedKeys = data.trusted_keys || [];
       catalog = data.catalog || [];
       moduleCategories = data.module_categories || {};
+      defaultRegistryUrl = data.default_registry_url || '';
       registryNote = data.registry_note || '';
       onRefreshModules();
     } catch (e) {
@@ -415,25 +428,54 @@
 
 <div class="card" style="margin-bottom: 14px;">
   <div class="card-head">
-    <span class="card-label">Remote Module Registry (index.json)</span>
-    <button class="btn sm primary" onclick={fetchRegistry} disabled={regBusy}>
-      {regBusy ? 'Fetching…' : 'Fetch Registry'}
-    </button>
+    <span class="card-label">GitHub Releases Marketplace &amp; Remote Registry</span>
+    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+      <button class="btn sm primary" onclick={() => fetchRegistry('github')} disabled={regBusy}>
+        {regBusy ? 'Fetching…' : 'Browse GitHub Releases'}
+      </button>
+      <button class="btn sm" onclick={() => fetchRegistry('')} disabled={regBusy}>
+        Custom Registry
+      </button>
+      <a class="btn sm" href="https://github.com/Karniverse/ferrohelm/releases/tag/beta" target="_blank" rel="noopener noreferrer">
+        Download .tar.gz ↗
+      </a>
+    </div>
   </div>
   {#if !registryModules.length}
     <p style="margin: 0; font-size: 12.5px; color: var(--text-muted);">
-      Set an HTTPS <code class="mono">registry_url</code> in <strong>Settings</strong> and click <strong>Fetch Registry</strong> to browse and install signed modules for this host.
+      No separate server needed — click <strong>Browse GitHub Releases</strong> to list standalone module bundles hosted directly on GitHub (<code class="mono" style="font-size:11px;">{defaultRegistryUrl || 'releases/download/beta/index-<os>-<arch>.json'}</code>), or download <code class="mono">.tar.gz</code> files manually from <strong>GitHub Releases → Assets</strong> or local <code class="mono">dist-modules/&lt;os&gt;-&lt;arch&gt;/</code>.
     </p>
   {:else}
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;font-size:12px;color:var(--text-muted);">
+      <span class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;">Source: {registrySourceUrl}</span>
+      {#if registryModules.some((m) => !m.signature)}
+        <label style="display:inline-flex;align-items:center;gap:5px;margin-left:auto;cursor:pointer;">
+          <input type="checkbox" bind:checked={allowUnsignedOfficial} />
+          Allow SHA-256-only official GitHub bundles (until signing key is set)
+        </label>
+      {/if}
+    </div>
     <div class="grid grid-3">
       {#each registryModules as item (item.id + item.version)}
+        {@const isInst = installed.some((m) => m.id === item.id)}
         <div style="background: var(--surface-elev); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
             <strong>{item.name}</strong>
-            <span class="badge mono">v{item.version}</span>
+            <div style="display:flex;gap:4px;align-items:center;">
+              <span class={`badge ${item.signature ? 'ok' : 'warn'}`}>{item.signature ? 'signed' : 'sha256'}</span>
+              <span class="badge mono">v{item.version}</span>
+            </div>
           </div>
           <p style="font-size:12px;color:var(--text-muted);margin:5px 0 8px;">{item.description}</p>
-          <button class="btn primary sm" disabled={busy} onclick={() => installRemote(item)}>Verify & Install</button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <button
+              class={`btn sm ${isInst ? '' : 'primary'}`}
+              disabled={busy || !isAdmin}
+              title={!isAdmin ? 'Admin role required' : ''}
+              onclick={() => installRemote(item)}
+            >{isInst ? 'Reinstall' : 'Install'}</button>
+            {#if isInst}<span class="badge ok">installed</span>{/if}
+          </div>
         </div>
       {/each}
     </div>

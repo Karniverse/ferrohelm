@@ -37,9 +37,11 @@ jobs:
     steps:
       - id: info
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [[ -n "${{ inputs.tag }}" ]]; then
-            TAG="${{ inputs.tag }}"
+          if [[ -n "$INPUT_TAG" ]]; then
+            TAG="$INPUT_TAG"
             IS_ROLLING="false"
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"
@@ -155,6 +157,11 @@ jobs:
           cp README.md LICENSE.md "$OUT/"
           cp -r deploy "$OUT/"
           tar -C release -czf "release/${NAME}.tar.gz" "$NAME"
+          # Also export standalone per-module .tar.gz bundles for manual upload & GitHub Releases marketplace.
+          mkdir -p release/standalone
+          for mod in services storage network firewall containers packages users scheduler web-proxy shares backups metrics-history alerts databases dns mail power tunnels vms apps scripts; do
+            tar -C "$OUT/modules/mod-$mod" -czf "release/standalone/mod-${mod}-${{ matrix.target }}.tar.gz" "ferrohelm-mod-$mod" manifest.json ui.js
+          done
           SIZE=$(du -h "$OUT/ferrohelm" | cut -f1)
           HELP_SIZE=$(du -h "$OUT/ferrohelm-helper" | cut -f1)
           echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\` (incl. 21 external modules)" >> "$GITHUB_STEP_SUMMARY"
@@ -175,6 +182,10 @@ jobs:
           }
           Copy-Item README.md, LICENSE.md "$out/"
           Compress-Archive -Path "$out/*" -DestinationPath "release/$name.zip" -Force
+          New-Item -ItemType Directory -Force -Path "release/standalone" | Out-Null
+          foreach ($mod in @('services','storage','network','firewall','containers','packages','users','scheduler','web-proxy','shares','backups','metrics-history','alerts','databases','dns','mail','power','tunnels','vms','apps','scripts')) {
+            tar -C "$out/modules/mod-$mod" -czf "release/standalone/mod-$mod-${{ matrix.target }}.tar.gz" "ferrohelm-mod-$mod.exe" manifest.json ui.js
+          }
           $mb = [math]::Round((Get-Item "$out/ferrohelm.exe").Length / 1MB, 2)
           "### ${{ matrix.target }} — core ``$mb MB`` (incl. 21 external modules)" | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
@@ -183,6 +194,7 @@ jobs:
           path: |
             release/*.tar.gz
             release/*.zip
+            release/standalone/*.tar.gz
           retention-days: 3
 
   publish:
@@ -203,25 +215,67 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS.txt & beta notes
+      - name: Generate SHA256SUMS.txt, GitHub Marketplace index-*.json & beta notes
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+          IS_ROLLING: ${{ needs.meta.outputs.is_rolling }}
         run: |
           cd artifacts
           sha256sum *.tar.gz *.zip > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          if [[ "${{ needs.meta.outputs.is_rolling }}" == "true" ]]; then
+          python3 - <<'PY'
+          import hashlib, json, os, tarfile
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+
+          targets = [
+              ("linux", "x86_64", "x86_64-unknown-linux-musl"),
+              ("linux", "aarch64", "aarch64-unknown-linux-musl"),
+              ("windows", "x86_64", "x86_64-pc-windows-msvc"),
+          ]
+          for os_name, arch_name, target in targets:
+              entries = []
+              for f in sorted(Path(".").glob(f"mod-*-{target}.tar.gz")):
+                  data = f.read_bytes()
+                  sha = hashlib.sha256(data).hexdigest()
+                  with tarfile.open(f, "r:gz") as tf:
+                      mf_raw = tf.extractfile("manifest.json").read()
+                      mf = json.loads(mf_raw)
+                  entries.append({
+                      "id": mf["id"],
+                      "name": mf["name"],
+                      "version": mf["version"],
+                      "description": mf["description"],
+                      "os": os_name,
+                      "arch": arch_name,
+                      "url": f"{base}/{f.name}",
+                      "sha256": sha,
+                      "signature": "",
+                      "capabilities": mf.get("capabilities", []),
+                      "idle_timeout_secs": mf.get("idle_timeout_secs"),
+                  })
+              idx_path = Path(f"index-{os_name}-{arch_name}.json")
+              idx_path.write_text(json.dumps({"schema_version": 1, "modules": entries}, indent=2), encoding="utf-8")
+              print(f"Wrote {idx_path} ({len(entries)} modules)")
+          PY
+          if [[ "$IS_ROLLING" == "true" ]]; then
             SHORT_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
-            cat > ../release-notes.md <<EOF
-          Rolling prerelease built automatically from \`main\` commit \`$SHORT_SHA\` ($GITHUB_SHA).
-
-          Each archive includes:
-          - \`ferrohelm\` (core dashboard binary with embedded Svelte 5 UI + \`xterm.js\`)
-          - \`ferrohelm-helper\` (Linux socket-activated privileged helper daemon, allowlisted ops only)
-          - \`fh-sign\` (Ed25519 module packager/signer CLI)
-          - \`modules/mod-*\` (21 external modules: services, storage, network, firewall, containers, packages, users, scheduler, web-proxy w/ Ferron, shares, backups, metrics-history, alerts, databases, dns, mail, power, tunnels, vms, apps, scripts)
-          - \`deploy/systemd/\` units (Linux archives)
-
-          Verify checksums against \`SHA256SUMS.txt\`.
-          EOF
+            SHORT_SHA="$SHORT_SHA" FULL_SHA="$GITHUB_SHA" python3 - <<'PY'
+          import os
+          short_sha = os.environ["SHORT_SHA"]
+          full_sha = os.environ["FULL_SHA"]
+          notes = (
+              f"Rolling prerelease built automatically from `main` commit `{short_sha}` ({full_sha}).\n\n"
+              "- **Linux archives** (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`): `ferrohelm`, `ferrohelm-helper`, `fh-sign`, `deploy/systemd/`, and all 21 `modules/mod-*`.\n"
+              "- **Windows archive** (`x86_64-pc-windows-msvc`): `ferrohelm.exe`, `fh-sign.exe`, and all 21 `modules/mod-*`.\n"
+              "- **Standalone module bundles:** `mod-<id>-<target>.tar.gz` + `index-<os>-<arch>.json` for direct GitHub Releases marketplace browsing or manual upload.\n\n"
+              "Verify checksums against `SHA256SUMS.txt`.\n"
+          )
+          open("../release-notes.md", "w", encoding="utf-8").write(notes)
+          PY
           fi
       - name: Publish rolling beta prerelease
         if: needs.meta.outputs.is_rolling == 'true'
@@ -235,6 +289,7 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/*.zip
+            artifacts/index-*.json
             artifacts/SHA256SUMS.txt
       - name: Publish tagged release
         if: needs.meta.outputs.is_rolling != 'true'
@@ -248,6 +303,7 @@ jobs:
           files: |
             artifacts/*.tar.gz
             artifacts/*.zip
+            artifacts/index-*.json
             artifacts/SHA256SUMS.txt
       - name: Prune old releases (keep git tags)
         env:

@@ -3,7 +3,8 @@
   import { apiFetch, fmtUptime } from '../lib/api.js';
   import { ACCENT_PRESETS, DEFAULT_UI_PREFS, applyUiPrefs } from '../lib/prefs.js';
 
-  let { onApplied = () => {}, onPreview = () => {} } = $props();
+  let { session = null, onApplied = () => {}, onPreview = () => {} } = $props();
+  const isAdmin = $derived((session?.role || 'viewer') === 'admin');
 
   let form = $state({
     bind_host: '127.0.0.1',
@@ -358,11 +359,14 @@
     </div>
 
     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;">
-      <button class="btn primary" type="submit" disabled={saving}>
+      <button class="btn primary" type="submit" disabled={saving || !isAdmin} title={!isAdmin ? 'Admin role required to save server settings' : ''}>
         {saving ? 'Saving…' : 'Save Settings'}
       </button>
       <button class="btn" type="button" onclick={load} disabled={saving}>Reload</button>
-      {#if form.ignored_doctor_checks?.length}
+      {#if !isAdmin}
+        <span class="badge warn">Read-only (admin role required to save)</span>
+      {/if}
+      {#if form.ignored_doctor_checks?.length && isAdmin}
         <button class="btn sm" style="margin-left: auto;" type="button" onclick={restoreAllDoctorChecks}>
           Restore {form.ignored_doctor_checks.length} ignored Doctor check(s)
         </button>
@@ -371,7 +375,7 @@
   </form>
 
   {#if diag}
-    <div class="card">
+    <div class="card" id="fh-diag-card">
       <div class="card-head">
         <span class="card-label">Self-Diagnostics &amp; Helper Status</span>
         <div style="display: flex; gap: 6px; align-items: center;">

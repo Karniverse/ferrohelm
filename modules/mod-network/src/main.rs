@@ -33,27 +33,65 @@ fn send_wol(mac_str: &str) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+fn find_bin(name: &str) -> String {
+    for prefix in ["/usr/sbin", "/sbin", "/usr/bin", "/bin"] {
+        let p = format!("{prefix}/{name}");
+        if std::path::Path::new(&p).is_file() {
+            return p;
+        }
+    }
+    name.to_string()
+}
+
+#[cfg(unix)]
+fn run_ip_json(args: &[&str]) -> Result<Value, String> {
+    let bin = find_bin("ip");
+    let out = Command::new(&bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("{bin} exec failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("{bin} {} exited with {}", args.join(" "), out.status)
+        } else {
+            err
+        });
+    }
+    serde_json::from_slice::<Value>(&out.stdout)
+        .map_err(|e| format!("failed parsing {bin} JSON: {e}"))
+}
+
+#[cfg(unix)]
 fn network_overview() -> Value {
-    let ifaces = Command::new("ip")
-        .args(["-j", "addr"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-        .unwrap_or(json!([]));
-    let routes = Command::new("ip")
-        .args(["-j", "route"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
-        .unwrap_or(json!([]));
+    let mut warnings = Vec::new();
+    let ifaces = match run_ip_json(&["-j", "addr"]) {
+        Ok(v) => v,
+        Err(e) => {
+            warnings.push(format!("interfaces unavailable: {e}"));
+            json!([])
+        }
+    };
+    let routes = match run_ip_json(&["-j", "route"]) {
+        Ok(v) => v,
+        Err(e) => {
+            warnings.push(format!("routes unavailable: {e}"));
+            json!([])
+        }
+    };
     let dns: Vec<String> = std::fs::read_to_string("/etc/resolv.conf")
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.trim().strip_prefix("nameserver ").map(|s| s.trim().to_string()))
         .collect();
-    json!({ "source": "linux-iproute2", "pid": std::process::id(), "interfaces": ifaces, "routes": routes, "dns": dns })
+    json!({
+        "source": "linux-iproute2",
+        "pid": std::process::id(),
+        "interfaces": ifaces,
+        "routes": routes,
+        "dns": dns,
+        "warnings": warnings,
+    })
 }
 
 #[cfg(windows)]

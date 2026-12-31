@@ -11,7 +11,8 @@
       (it) =>
         it.label.toLowerCase().includes(q) ||
         (it.group || '').toLowerCase().includes(q) ||
-        (it.id || '').toLowerCase().includes(q),
+        (it.id || '').toLowerCase().includes(q) ||
+        (it.keywords || '').toLowerCase().includes(q),
     );
   });
 
