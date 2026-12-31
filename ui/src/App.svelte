@@ -63,6 +63,9 @@
     update_notify_banner: true,
   });
   let updateBannerDismissed = $state(false);
+  let loadedBackendVersion = '';
+  let newBackendVersion = $state('');
+  let restartWatchTimer = null;
   let externalModules = $state([]);
   const initRoute = parseHashRoute();
   let activeTab = $state(initRoute.tab);
@@ -424,8 +427,45 @@
     }
   }
 
+  async function checkBackendVersion() {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (!res.ok) return;
+      const d = await res.json();
+      const v = (d && typeof d.version === 'string' ? d.version : '').trim();
+      if (!v) return;
+      if (!loadedBackendVersion) {
+        loadedBackendVersion = v;
+      } else if (v !== loadedBackendVersion) {
+        newBackendVersion = v;
+        if (restartWatchTimer) {
+          clearInterval(restartWatchTimer);
+          restartWatchTimer = null;
+        }
+      }
+    } catch {
+      // backend may be restarting
+    }
+  }
+
+  function startRestartWatch() {
+    if (restartWatchTimer) clearInterval(restartWatchTimer);
+    let tries = 0;
+    restartWatchTimer = setInterval(() => {
+      tries += 1;
+      checkBackendVersion();
+      if (tries >= 30 || newBackendVersion) {
+        clearInterval(restartWatchTimer);
+        restartWatchTimer = null;
+      }
+    }, 3000);
+  }
+
   onMount(() => {
     bootstrap();
+    checkBackendVersion();
+    const onFocus = () => { if (!document.hidden) checkBackendVersion(); };
+    const onUpdateStarted = () => startRestartWatch();
     const onUnauth = () => {
       session = null;
       acctMenuOpen = false;
@@ -461,12 +501,19 @@
     window.addEventListener('fh:unauthorized', onUnauth);
     window.addEventListener('hashchange', onHash);
     window.addEventListener('keydown', onKey);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('fh:update-started', onUpdateStarted);
+    document.addEventListener('visibilitychange', onFocus);
     document.addEventListener('click', onDocClick);
     return () => {
+      if (restartWatchTimer) clearInterval(restartWatchTimer);
       mq.removeEventListener('change', onMq);
       window.removeEventListener('fh:unauthorized', onUnauth);
       window.removeEventListener('hashchange', onHash);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('fh:update-started', onUpdateStarted);
+      document.removeEventListener('visibilitychange', onFocus);
       document.removeEventListener('click', onDocClick);
     };
   });
@@ -685,6 +732,14 @@
       </header>
 
       <main class="content" class:flush={activeTab === 'terminal'}>
+        {#if newBackendVersion}
+          <div class="alert ok" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+            <span style="flex:1;min-width:200px;">
+              FerroHelm updated to <strong class="mono">v{newBackendVersion}</strong> — reload to use the latest interface.
+            </span>
+            <button class="btn primary sm" onclick={() => window.location.reload()}>Reload UI</button>
+          </div>
+        {/if}
         {#if sysMeta.update_available && sysMeta.update_notify_banner && !updateBannerDismissed && activeTab !== 'updates'}
           <div class="alert" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-color:var(--accent);background:var(--surface-elev);margin-bottom:12px;">
             <span style="flex:1;min-width:200px;">

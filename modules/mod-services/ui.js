@@ -13,6 +13,9 @@ export function mount(container, ctx) {
   let notice = '';
   let pendingAction = null; // { name, action }
   let editor = null; // { name, fragment_path, editable_direct, dropin_path, content, dropin_content, mode: 'dropin'|'direct', read_only }
+  let selectedSvc = null; // service row object
+  let inspInfo = null; // { fragment_path, editable_direct, dropin_path, has_dropin, read_only, logs, logs_err }
+  let inspLoading = false;
   let saving = false;
   let disposed = false;
 
@@ -79,8 +82,21 @@ export function mount(container, ctx) {
 
   function render() {
     if (disposed) return;
+    const prevTable = container.querySelector('[data-svc-scroll]');
+    const prevTableTop = prevTable ? prevTable.scrollTop : 0;
+    const prevTableLeft = prevTable ? prevTable.scrollLeft : 0;
+    const prevAside = container.querySelector('[data-svc-aside]');
+    const prevAsideName = prevAside ? prevAside.getAttribute('data-svc-aside') : '';
+    const prevAsideTop = prevAside && prevAsideName === String(selectedSvc?.name ?? '') ? prevAside.scrollTop : 0;
+    const scrollHost = container.closest('main.content') || document.scrollingElement || document.documentElement;
+    const prevHostTop = scrollHost ? scrollHost.scrollTop : 0;
+
     const rows = filtered();
     const isSystemd = source === 'systemd';
+    if (selectedSvc) {
+      const fresh = services.find((x) => x.name === selectedSvc.name);
+      if (fresh) selectedSvc = fresh;
+    }
     container.innerHTML = `
       <div class="toolbar">
         <input class="input" data-q placeholder="Filter services…" value="${esc(query)}" style="max-width: 260px;" />
@@ -141,50 +157,125 @@ export function mount(container, ctx) {
             </div>`
           : ''
       }
-      <div class="table-wrap" style="max-height: calc(100vh - 170px); overflow-y: auto;">
-        <table>
-          <thead>
-            <tr>
-              <th class="sortable" data-sort="name" aria-sort="${ariaSort('name')}" style="cursor: pointer; user-select: none; white-space: nowrap;" title="Sort by service name">Service${sortGlyph('name')}</th>
-              <th class="sortable" data-sort="state" aria-sort="${ariaSort('state')}" style="width: 102px; cursor: pointer; user-select: none; white-space: nowrap;" title="Sort by state (failed → running → exited → dead)">State${sortGlyph('state')}</th>
-              <th style="width: 82px;">Start</th>
-              <th style="width: 240px; white-space: nowrap;">Control</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${
-              rows.length === 0
-                ? '<tr><td colspan="4" class="empty">No matching services.</td></tr>'
-                : rows
-                    .slice(0, 250)
-                    .map(
-                      (s) => `
-                <tr>
-                  <td>
-                    <div class="mono" style="word-break: break-word;">${esc(s.name)}</div>
-                    ${s.display_name && s.display_name !== s.name ? `<div style="color: var(--text-muted); font-size: 11.5px; margin-top: 2px;">${esc(s.display_name)}</div>` : ''}
-                  </td>
-                  <td style="white-space: nowrap;"><span class="badge ${tone(s.state)}">${esc(s.sub_state || s.state)}</span></td>
-                  <td class="mono" style="font-size: 11.5px; color: var(--text-muted); white-space: nowrap;">${esc(s.start_type)}</td>
-                  <td style="white-space: nowrap;">
-                    <div style="display: flex; gap: 5px; flex-wrap: nowrap; align-items: center;">
-                      ${isSystemd ? `<button class="btn sm" data-edit="${esc(s.name)}" title="View or edit systemd unit / drop-in override">Edit</button><a class="btn sm" href="#/logs?unit=${encodeURIComponent(s.name)}" title="Open filtered journald logs" style="text-decoration:none;display:inline-flex;align-items:center;height:25px;box-sizing:border-box;line-height:1;">Logs ↗</a>` : ''}
+      <style>
+        @media (max-width: 980px) {
+          .fh-svc-split {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
+        }
+      </style>
+      <div class="fh-svc-split" style="display:grid;gap:12px;grid-template-columns:${selectedSvc ? 'minmax(0,1fr) 360px' : 'minmax(0,1fr)'};align-items:start;">
+        <div class="table-wrap" data-svc-scroll style="max-height: calc(100vh - 170px); overflow: auto; min-width: 0;">
+          <table>
+            <thead>
+              <tr>
+                <th class="sortable" data-sort="name" aria-sort="${ariaSort('name')}" style="cursor: pointer; user-select: none; white-space: nowrap;" title="Sort by service name">Service${sortGlyph('name')}</th>
+                <th class="sortable" data-sort="state" aria-sort="${ariaSort('state')}" style="width: 102px; cursor: pointer; user-select: none; white-space: nowrap;" title="Sort by state (failed → running → exited → dead)">State${sortGlyph('state')}</th>
+                <th style="width: 82px;">Start</th>
+                <th style="width: ${selectedSvc ? '160px' : '240px'}; white-space: nowrap;">Control</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${
+                rows.length === 0
+                  ? '<tr><td colspan="4" class="empty">No matching services.</td></tr>'
+                  : rows
+                      .slice(0, 250)
+                      .map(
+                        (s) => `
+                  <tr data-svc-row="${esc(s.name)}" style="cursor:pointer;${selectedSvc?.name === s.name ? 'background:var(--accent-soft, rgba(224,122,63,0.12));' : ''}" title="Click row to inspect unit details and recent logs">
+                    <td>
+                      <div class="mono" style="word-break: break-word;">${esc(s.name)}</div>
+                      ${s.display_name && s.display_name !== s.name ? `<div style="color: var(--text-muted); font-size: 11.5px; margin-top: 2px;">${esc(s.display_name)}</div>` : ''}
+                    </td>
+                    <td style="white-space: nowrap;"><span class="badge ${tone(s.state)}">${esc(s.sub_state || s.state)}</span></td>
+                    <td class="mono" style="font-size: 11.5px; color: var(--text-muted); white-space: nowrap;">${esc(s.start_type)}</td>
+                    <td style="white-space: nowrap;">
+                      <div style="display: flex; gap: 5px; flex-wrap: nowrap; align-items: center;">
+                        ${isSystemd && !selectedSvc ? `<button class="btn sm" data-edit="${esc(s.name)}" title="View or edit systemd unit / drop-in override">Edit</button><a class="btn sm" href="#/logs?unit=${encodeURIComponent(s.name)}" title="Open filtered journald logs" style="text-decoration:none;display:inline-flex;align-items:center;height:25px;box-sizing:border-box;line-height:1;">Logs ↗</a>` : ''}
+                        ${
+                          s.state === 'active'
+                            ? `<button class="btn sm" data-act="restart" data-name="${esc(s.name)}">Restart</button>
+                               <button class="btn danger sm" data-act="stop" data-name="${esc(s.name)}">Stop</button>`
+                            : `<button class="btn primary sm" data-act="start" data-name="${esc(s.name)}">Start</button>`
+                        }
+                      </div>
+                    </td>
+                  </tr>`,
+                      )
+                      .join('')
+              }
+            </tbody>
+          </table>
+        </div>
+        ${
+          selectedSvc
+            ? `<aside class="card" data-svc-aside="${esc(selectedSvc.name)}" style="max-height:calc(100vh - 170px);overflow-y:auto;position:sticky;top:0;padding:12px 14px;" aria-label="Service details">
+                <div class="card-head" style="margin-bottom:8px;">
+                  <span class="card-label">Service Inspector</span>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="btn ghost sm" data-insp-refresh ${inspLoading ? 'disabled' : ''} title="Refresh unit details and logs">↻</button>
+                    <button type="button" class="btn ghost sm" data-insp-close aria-label="Close service inspector">×</button>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                  <strong class="mono" style="font-size:13.5px;word-break:break-all;">${esc(selectedSvc.name)}</strong>
+                  <span class="badge ${tone(selectedSvc.state)}" style="flex-shrink:0;">${esc(selectedSvc.sub_state || selectedSvc.state)}</span>
+                </div>
+                ${selectedSvc.display_name && selectedSvc.display_name !== selectedSvc.name ? `<div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;line-height:1.4;">${esc(selectedSvc.display_name)}</div>` : ''}
+                <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:12px;">
+                  ${isSystemd ? `<button type="button" class="btn primary sm" data-edit="${esc(selectedSvc.name)}">Edit Unit / Drop-in</button>` : ''}
+                  ${isSystemd ? `<a class="btn sm" href="#/logs?unit=${encodeURIComponent(selectedSvc.name)}" style="text-decoration:none;">Logs ↗</a>` : ''}
+                  ${
+                    selectedSvc.state === 'active'
+                      ? `<button type="button" class="btn sm" data-act="restart" data-name="${esc(selectedSvc.name)}">Restart</button>
+                         <button type="button" class="btn danger sm" data-act="stop" data-name="${esc(selectedSvc.name)}">Stop</button>`
+                      : `<button type="button" class="btn sm" data-act="start" data-name="${esc(selectedSvc.name)}">Start</button>`
+                  }
+                </div>
+                <div style="display:grid;grid-template-columns:86px minmax(0,1fr);gap:5px 8px;font-size:11.5px;margin-bottom:12px;" class="mono">
+                  <span style="color:var(--text-muted);">Active</span>
+                  <span>${esc(selectedSvc.state)}</span>
+                  <span style="color:var(--text-muted);">Start Type</span>
+                  <span>${esc(selectedSvc.start_type)}</span>
+                  ${
+                    isSystemd
+                      ? `<span style="color:var(--text-muted);">Unit File</span>
+                         <span style="word-break:break-all;">${inspInfo?.fragment_path ? esc(inspInfo.fragment_path) : inspLoading ? 'loading…' : '—'}${inspInfo?.fragment_path && !inspInfo.editable_direct ? ' <span class="badge" style="margin-left:3px;">vendor</span>' : ''}</span>
+                         <span style="color:var(--text-muted);">Drop-in</span>
+                         <span style="word-break:break-all;">${inspInfo ? (inspInfo.has_dropin ? `<span class="badge ok">override active</span>` : 'none') : inspLoading ? 'loading…' : '—'}</span>`
+                      : ''
+                  }
+                </div>
+                ${
+                  isSystemd
+                    ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                        <span style="font-size:11px;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">Recent Logs (15)</span>
+                        <a class="btn ghost sm" href="/api/logs/download?unit=${encodeURIComponent(selectedSvc.name)}&format=txt&limit=1000" download style="padding:1px 6px;font-size:11px;text-decoration:none;">Download</a>
+                      </div>
                       ${
-                        s.state === 'active'
-                          ? `<button class="btn sm" data-act="restart" data-name="${esc(s.name)}">Restart</button>
-                             <button class="btn danger sm" data-act="stop" data-name="${esc(s.name)}">Stop</button>`
-                          : `<button class="btn primary sm" data-act="start" data-name="${esc(s.name)}">Start</button>`
-                      }
-                    </div>
-                  </td>
-                </tr>`,
-                    )
-                    .join('')
-            }
-          </tbody>
-        </table>
+                        inspLoading && !inspInfo
+                          ? '<div class="mono" style="font-size:11.5px;color:var(--text-muted);">Loading logs…</div>'
+                          : inspInfo?.logs_err
+                            ? `<div class="alert err" style="font-size:11.5px;">${esc(inspInfo.logs_err)}</div>`
+                            : `<pre class="mono" style="margin:0;padding:8px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:10.5px;line-height:1.4;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto;">${esc(inspInfo?.logs || '(no recent journald lines)')}</pre>`
+                      }`
+                    : ''
+                }
+              </aside>`
+            : ''
+        }
       </div>
     `;
+
+    const nextTable = container.querySelector('[data-svc-scroll]');
+    if (nextTable) {
+      nextTable.scrollTop = prevTableTop;
+      nextTable.scrollLeft = prevTableLeft;
+    }
+    const nextAside = container.querySelector('[data-svc-aside]');
+    if (nextAside) nextAside.scrollTop = prevAsideTop;
+    if (scrollHost && prevHostTop > 0) scrollHost.scrollTop = prevHostTop;
 
     const ta = container.querySelector('[data-ed-text]');
     if (ta && editor) {
@@ -241,6 +332,22 @@ export function mount(container, ctx) {
         runAction(name, action);
       }
     });
+    container.querySelectorAll('[data-svc-row]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button, a')) return;
+        const name = row.getAttribute('data-svc-row');
+        const target = services.find((x) => x.name === name);
+        if (target) inspectService(target);
+      });
+    });
+    container.querySelector('[data-insp-refresh]')?.addEventListener('click', () => {
+      if (selectedSvc && !inspLoading) inspectService(selectedSvc);
+    });
+    container.querySelector('[data-insp-close]')?.addEventListener('click', () => {
+      selectedSvc = null;
+      inspInfo = null;
+      render();
+    });
     container.querySelectorAll('[data-edit]').forEach((btn) => {
       btn.addEventListener('click', () => openUnit(btn.dataset.edit));
     });
@@ -258,6 +365,36 @@ export function mount(container, ctx) {
     container.querySelectorAll('[data-ed-save]').forEach((btn) => {
       btn.addEventListener('click', () => saveUnit(btn.dataset.edSave === '1'));
     });
+  }
+
+  async function inspectService(svc) {
+    selectedSvc = svc;
+    inspInfo = null;
+    if (source !== 'systemd') {
+      inspLoading = false;
+      render();
+      return;
+    }
+    inspLoading = true;
+    render();
+    const [unitRes, logRes] = await Promise.allSettled([
+      ctx.apiFetch(`/api/m/services/unit?name=${encodeURIComponent(svc.name)}`),
+      ctx.apiFetch(`/api/m/services/logs?unit=${encodeURIComponent(svc.name)}`),
+    ]);
+    if (disposed || selectedSvc?.name !== svc.name) return;
+    const u = unitRes.status === 'fulfilled' ? unitRes.value : null;
+    const l = logRes.status === 'fulfilled' ? logRes.value : null;
+    inspInfo = {
+      fragment_path: u?.fragment_path || '',
+      editable_direct: Boolean(u?.editable_direct),
+      dropin_path: u?.dropin_path || '',
+      has_dropin: Boolean((u?.dropin_content || '').trim()),
+      read_only: Boolean(u?.read_only),
+      logs: l?.output || '',
+      logs_err: logRes.status === 'rejected' ? logRes.reason?.message || 'failed to load logs' : '',
+    };
+    inspLoading = false;
+    render();
   }
 
   async function openUnit(name) {
@@ -339,11 +476,21 @@ export function mount(container, ctx) {
     render();
   }
 
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape' && selectedSvc && !disposed) {
+      selectedSvc = null;
+      inspInfo = null;
+      render();
+    }
+  };
+  window.addEventListener('keydown', onKeyDown);
+
   container.innerHTML = '<div class="empty mono">Spawning mod-services on demand…</div>';
   load();
 
   return () => {
     disposed = true;
+    window.removeEventListener('keydown', onKeyDown);
     container.innerHTML = '';
   };
 }

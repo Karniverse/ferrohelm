@@ -1555,6 +1555,62 @@ async fn revoke_session(
     }
 }
 
+#[derive(Deserialize, Default)]
+struct RevokeOthersReq {
+    #[serde(default)]
+    scope: String, // "mine" (default) | "all" (admin only)
+}
+
+async fn revoke_other_sessions(
+    State(state): State<AppState>,
+    req: Request,
+) -> Response {
+    let Some(cur) = req.extensions().get::<Session>().cloned() else {
+        return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
+    };
+    if cur.via_token {
+        return json_err(StatusCode::FORBIDDEN, "Bearer API tokens cannot revoke browser sessions");
+    }
+    let body_bytes = axum::body::to_bytes(req.into_body(), 4096).await.unwrap_or_default();
+    let payload: RevokeOthersReq = if body_bytes.is_empty() {
+        RevokeOthersReq::default()
+    } else {
+        serde_json::from_slice(&body_bytes).unwrap_or_default()
+    };
+    let all_users = payload.scope == "all";
+    if all_users {
+        if let Err(r) = require_min_role(&cur, Role::Admin) {
+            return r;
+        }
+    }
+    let removed = {
+        let Ok(mut inner) = state.auth.inner.lock() else {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Auth lock error");
+        };
+        let before = inner.sessions.len();
+        inner.sessions.retain(|_, s| {
+            if s.id == cur.id {
+                return true;
+            }
+            if all_users {
+                false
+            } else {
+                s.user_id != cur.user_id
+            }
+        });
+        before.saturating_sub(inner.sessions.len())
+    };
+    state.record_audit(
+        &cur.username,
+        "auth.sessions_revoked",
+        format!(
+            "Revoked {removed} other session(s) (scope={})",
+            if all_users { "all" } else { "mine" }
+        ),
+    );
+    Json(serde_json::json!({ "ok": true, "revoked": removed })).into_response()
+}
+
 async fn list_os_users(req: Request) -> Response {
     let Some(sess) = req.extensions().get::<Session>().cloned() else {
         return json_err(StatusCode::UNAUTHORIZED, "Not signed in");
@@ -2043,6 +2099,7 @@ pub fn protected_router() -> Router<AppState> {
         .route("/auth/totp/confirm", post(totp_confirm))
         .route("/auth/totp/disable", post(totp_disable))
         .route("/auth/sessions", get(list_sessions))
+        .route("/auth/sessions/revoke-others", post(revoke_other_sessions))
         .route("/auth/sessions/{id}", delete(revoke_session))
         .route("/auth/users", get(list_users).post(create_user))
         .route("/auth/users/{id}", patch(update_user).delete(delete_user))

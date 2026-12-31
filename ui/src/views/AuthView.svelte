@@ -17,6 +17,7 @@
 
   // Sessions & API Tokens
   let sessions = $state([]);
+  let pendingRevokeScope = $state(''); // '' | 'mine' | 'all'
   let tokens = $state([]);
   let newTokName = $state('');
   let newTokRole = $state('viewer');
@@ -152,6 +153,23 @@
     try {
       await apiFetch(`/api/auth/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
       loadAll();
+    } catch (ex) {
+      err = ex.message;
+    }
+  }
+
+  async function confirmRevokeOthers() {
+    const scope = pendingRevokeScope || 'mine';
+    pendingRevokeScope = '';
+    err = '';
+    msg = '';
+    try {
+      const res = await apiFetch('/api/auth/sessions/revoke-others', {
+        method: 'POST',
+        json: { scope },
+      });
+      msg = `Revoked ${res.revoked ?? 0} other session(s).`;
+      await loadAll();
     } catch (ex) {
       err = ex.message;
     }
@@ -379,20 +397,44 @@
   <div class="card">
     <div class="card-head">
       <span class="card-label">Active Sessions ({sessions.length})</span>
-      <button class="btn sm" onclick={loadAll}>Refresh</button>
+      <div style="display:flex;gap:5px;flex-wrap:wrap;">
+        {#if sessions.some((s) => !s.is_current && s.username === session.username)}
+          <button class="btn danger sm" onclick={() => (pendingRevokeScope = 'mine')}>Sign out others</button>
+        {/if}
+        {#if session.role === 'admin' && sessions.some((s) => !s.is_current && s.username !== session.username)}
+          <button class="btn danger sm" onclick={() => (pendingRevokeScope = 'all')}>Revoke all others</button>
+        {/if}
+        <button class="btn sm" onclick={loadAll}>Refresh</button>
+      </div>
     </div>
+    {#if pendingRevokeScope}
+      <div class="alert" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-color:var(--warn);background:var(--warn-soft);margin-bottom:8px;">
+        <span style="flex:1;font-size:12px;">
+          {pendingRevokeScope === 'all'
+            ? 'Sign out ALL other active sessions across every user? (Your current session stays active.)'
+            : 'Sign out all other active sessions for your account? (Your current session stays active.)'}
+        </span>
+        <button class="btn danger sm" onclick={confirmRevokeOthers}>Confirm</button>
+        <button class="btn sm" onclick={() => (pendingRevokeScope = '')}>Cancel</button>
+      </div>
+    {/if}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>User</th><th>IP</th><th>Last Seen</th><th>Action</th></tr></thead>
+        <thead><tr><th>User / Device</th><th>IP</th><th>Last Seen</th><th>Action</th></tr></thead>
         <tbody>
           {#if !sessions.length}
             <tr><td colspan="4" class="empty">No active sessions.</td></tr>
           {:else}
             {#each sessions as s (s.id)}
               <tr>
-                <td class="mono">{s.username} <span class="badge">{s.role}</span></td>
+                <td>
+                  <div class="mono">{s.username} <span class="badge">{s.role}</span></div>
+                  {#if s.ua}
+                    <div style="font-size:10.5px;color:var(--text-dim);margin-top:2px;" title={s.ua}>{s.ua}</div>
+                  {/if}
+                </td>
                 <td class="mono" style="font-size: 11.5px; color: var(--text-muted);">{s.ip}</td>
-                <td class="mono" style="font-size: 11px; color: var(--text-muted);">{fmtDateTime(s.last_seen_ms)}</td>
+                <td class="mono" style="font-size: 11px; color: var(--text-muted);" title={s.created_at_ms ? `Created: ${fmtDateTime(s.created_at_ms)}` : ''}>{fmtDateTime(s.last_seen_ms)}</td>
                 <td>
                   {#if s.is_current}
                     <span class="badge ok">current</span>

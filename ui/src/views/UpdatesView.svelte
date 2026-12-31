@@ -232,7 +232,8 @@
         method: 'POST',
         json: { tag },
       });
-      msg = res.message || `Update to ${tag} started. Reload in ~10 seconds.`;
+      msg = res.message || `Update to ${tag} started. A Reload UI banner will appear automatically once restarted.`;
+      window.dispatchEvent(new CustomEvent('fh:update-started'));
       await load();
     } catch (ex) {
       err = ex.message;

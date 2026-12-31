@@ -128,6 +128,15 @@ export function mount(container, ctx) {
         )
         .join('');
 
+    const prevTable = container.querySelector('[data-rules-scroll]');
+    const prevTableTop = prevTable ? prevTable.scrollTop : 0;
+    const prevTableLeft = prevTable ? prevTable.scrollLeft : 0;
+    const prevAside = container.querySelector('[data-rule-aside]');
+    const prevAsideNum = prevAside ? prevAside.getAttribute('data-rule-aside') : '';
+    const prevAsideTop = prevAside && prevAsideNum === String(selectedRule?.num ?? '') ? prevAside.scrollTop : 0;
+    const scrollHost = container.closest('main.content') || document.scrollingElement || document.documentElement;
+    const prevHostTop = scrollHost ? scrollHost.scrollTop : 0;
+
     container.innerHTML = `
       <div class="card" style="margin-bottom:12px;padding:12px 14px;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -349,7 +358,7 @@ export function mount(container, ctx) {
                     <span class="card-label">UFW Rules</span>
                     <span class="badge mono">${rules.length}</span>
                   </div>
-                  <div class="table-wrap" style="max-height:calc(100vh - 300px);overflow:auto;">
+                  <div class="table-wrap" data-rules-scroll style="max-height:calc(100vh - 300px);overflow:auto;">
                     <table>
                       <thead>
                         <tr>
@@ -394,7 +403,7 @@ export function mount(container, ctx) {
                 </div>
                 ${
                   selectedRule
-                    ? `<aside class="card" style="max-height:calc(100vh - 200px);overflow-y:auto;position:sticky;top:0;padding:12px 14px;" aria-label="Firewall rule details">
+                    ? `<aside class="card" data-rule-aside="${esc(selectedRule.num)}" style="max-height:calc(100vh - 200px);overflow-y:auto;position:sticky;top:0;padding:12px 14px;" aria-label="Firewall rule details">
                         <div class="card-head" style="margin-bottom:8px;">
                           <span class="card-label">Rule Inspector · #${esc(selectedRule.num)}</span>
                           <div style="display:flex;gap:4px;">
@@ -434,6 +443,7 @@ export function mount(container, ctx) {
                                             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                                               ${o.pid ? `<span class="badge mono">PID ${esc(o.pid)}</span>` : ''}
                                               ${o.user ? `<span class="badge mono">${esc(o.user)}</span>` : ''}
+                                              ${o.socket_unit ? `<span class="badge mono" title="systemd socket activation">${esc(o.socket_unit)} →</span>` : ''}
                                               ${o.systemd_unit ? `<span class="badge accent mono">${esc(o.systemd_unit)}</span><a class="btn ghost sm" href="#/logs?unit=${encodeURIComponent(o.systemd_unit)}" style="padding:1px 6px;font-size:11px;text-decoration:none;display:inline-flex;align-items:center;height:22px;box-sizing:border-box;" title="Open journald logs for ${esc(o.systemd_unit)}">Logs ↗</a>` : ''}
                                             </div>
                                             ${o.cmdline ? `<pre class="mono" style="margin:6px 0 0;padding:6px 7px;background:var(--bg);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:10.5px;color:var(--text-muted);white-space:pre-wrap;word-break:break-all;max-height:110px;overflow-y:auto;">${esc(o.cmdline)}</pre>` : ''}
@@ -452,6 +462,16 @@ export function mount(container, ctx) {
             `
       }
     `;
+
+    // Restore scroll positions so inspecting rules near the bottom never jumps back to top.
+    const nextTable = container.querySelector('[data-rules-scroll]');
+    if (nextTable) {
+      nextTable.scrollTop = prevTableTop;
+      nextTable.scrollLeft = prevTableLeft;
+    }
+    const nextAside = container.querySelector('[data-rule-aside]');
+    if (nextAside) nextAside.scrollTop = prevAsideTop;
+    if (scrollHost && prevHostTop > 0) scrollHost.scrollTop = prevHostTop;
 
     // Wire controls
     container.querySelector('[data-refresh]')?.addEventListener('click', () => {

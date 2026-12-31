@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: FerroHelm
+message: "If you reference FerroHelm, please cite it using this metadata."
+type: software
+authors:
+  - alias: Karniverse
+    website: https://github.com/Karniverse
+repository-code: https://github.com/Karniverse/ferrohelm
+url: https://ferrohelm.karmukil.in
+license:
+  - MIT
+  - Apache-2.0
+keywords:
+  - rust
+  - svelte
+  - server-dashboard
+  - linux
+  - windows
+  - homelab
+  - self-hosted
+  - systemd
+  - low-memory
+  - raspberry-pi
+  - orange-pi
+  - ed25519

@@ -11,7 +11,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(__dirname, 'dist');
 const REPO_URL = 'https://github.com/Karniverse/ferrohelm';
-const SITE_URL = (process.env.SITE_URL || process.env.CF_PAGES_URL || '').replace(/\/+$/, '');
+const DEFAULT_SITE_URL = 'https://ferrohelm.karmukil.in';
+const SITE_URL = (process.env.SITE_URL || DEFAULT_SITE_URL).replace(/\/+$/, '');
 const INSTALL_CMD = 'curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh';
 
 const DOC_PAGES = [
@@ -434,11 +435,11 @@ function renderMarkdown(md, sourceFile, pageUrl, pageLabel) {
   return { html, toc, searchChunks };
 }
 
-function pageShell({ title, description, activeNav, canonicalPath, body, extraMeta = '', showMenuBtn = false }) {
-  const ogImg = SITE_URL
-    ? `${SITE_URL}/assets/brand/ferrohelm-social-preview.png`
-    : '/assets/brand/ferrohelm-social-preview.png';
-  const canon = SITE_URL ? `<link rel="canonical" href="${escapeHtml(SITE_URL + canonicalPath)}" />` : '';
+function pageShell({ title, description, activeNav, canonicalPath, body, extraMeta = '', showMenuBtn = false, noindex = false }) {
+  const fullUrl = `${SITE_URL}${canonicalPath}`;
+  const ogImg = `${SITE_URL}/assets/brand/ferrohelm-social-preview.png`;
+  const canon = noindex ? '' : `<link rel="canonical" href="${escapeHtml(fullUrl)}" />`;
+  const robots = noindex ? 'noindex, nofollow' : 'index, follow';
   const navItem = (href, label, key) =>
     `<a href="${href}"${activeNav === key ? ' class="active"' : ''}>${escapeHtml(label)}</a>`;
 
@@ -449,7 +450,10 @@ function pageShell({ title, description, activeNav, canonicalPath, body, extraMe
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}" />
+  <meta name="robots" content="${robots}" />
   <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="FerroHelm" />
+  <meta property="og:url" content="${escapeHtml(fullUrl)}" />
   <meta property="og:title" content="${escapeHtml(title)}" />
   <meta property="og:description" content="${escapeHtml(description)}" />
   <meta property="og:image" content="${escapeHtml(ogImg)}" />
@@ -702,11 +706,28 @@ function buildLandingPage() {
     </div>
   </main>`;
 
+  const jsonLd = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareApplication',
+    name: 'FerroHelm',
+    description: 'Ultra-lightweight, cross-platform (Linux + Windows) modular server dashboard built in Rust and Svelte 5 with Ed25519-signed on-demand modules and zero idle polling.',
+    url: `${SITE_URL}/`,
+    downloadUrl: `${SITE_URL}/downloads/`,
+    codeRepository: REPO_URL,
+    operatingSystem: 'Linux, Windows',
+    applicationCategory: 'UtilitiesApplication',
+    license: `${REPO_URL}/blob/main/LICENSE.md`,
+    image: `${SITE_URL}/assets/brand/ferrohelm-social-preview.png`,
+    author: { '@type': 'Person', name: 'Karniverse', url: 'https://github.com/Karniverse' },
+    offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+  }).replace(/</g, '\\u003c');
+
   return pageShell({
     title: 'FerroHelm — Ultra-Light Modular Server Dashboard',
     description: 'Cross-platform (Linux + Windows) modular server dashboard in Rust & Svelte 5. 1.6–1.8 MB static binary, 0–5.3 MB idle RAM, 7 core + 21 signed downloadable modules.',
     activeNav: 'home',
     canonicalPath: '/',
+    extraMeta: `<script type="application/ld+json">${jsonLd}</script>`,
     body,
   });
 }
@@ -1080,6 +1101,7 @@ function build404() {
     description: 'Page not found.',
     activeNav: '',
     canonicalPath: '/404.html',
+    noindex: true,
     body,
   });
 }
@@ -1167,16 +1189,70 @@ function main() {
   writeOut('search-index.json', JSON.stringify(searchIndex));
   writeOut('404.html', build404());
 
-  const routes = ['/', '/downloads/', '/docs/', ...DOC_PAGES.map((p) => p.url)];
-  if (SITE_URL) {
-    const urls = routes.map((r) => `  <url><loc>${escapeHtml(SITE_URL + r)}</loc></url>`).join('\n');
-    writeOut('sitemap.xml', `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
-    writeOut('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${SITE_URL}/sitemap.xml\n`);
-  } else {
-    writeOut('robots.txt', `User-agent: *\nAllow: /\n`);
-  }
+  const isoDate = (filePath) => {
+    try { return fs.statSync(filePath).mtime.toISOString().slice(0, 10); }
+    catch { return new Date().toISOString().slice(0, 10); }
+  };
+  const sitemapEntries = [
+    { url: '/', prio: '1.0', freq: 'weekly', mod: isoDate(path.join(ROOT, 'README.md')) },
+    { url: '/downloads/', prio: '0.9', freq: 'weekly', mod: isoDate(path.join(ROOT, 'site', 'build.mjs')) },
+    { url: '/docs/', prio: '0.8', freq: 'weekly', mod: isoDate(path.join(ROOT, 'README.md')) },
+    ...DOC_PAGES.map((p) => ({
+      url: p.url,
+      prio: p.key === 'readme' || p.key === 'modules' ? '0.8' : '0.7',
+      freq: 'weekly',
+      mod: isoDate(path.join(ROOT, p.source)),
+    })),
+  ];
+  const xmlUrls = sitemapEntries.map((e) =>
+    `  <url>\n    <loc>${escapeHtml(SITE_URL + e.url)}</loc>\n    <lastmod>${e.mod}</lastmod>\n    <changefreq>${e.freq}</changefreq>\n    <priority>${e.prio}</priority>\n  </url>`
+  ).join('\n');
+  writeOut(
+    'sitemap.xml',
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${xmlUrls}\n</urlset>\n`
+  );
+  writeOut(
+    'robots.txt',
+    `User-agent: *\nAllow: /\n\nSitemap: ${SITE_URL}/sitemap.xml\n`
+  );
 
-  console.log(`Built FerroHelm site -> ${path.relative(ROOT, DIST)} (${routes.length} pages, ${searchIndex.length} search entries)`);
+  // llms.txt for AI search & coding assistant discovery (ChatGPT, Claude, Gemini, Perplexity)
+  const modsMap = loadModuleManifests();
+  const llmsMods = MODULE_GROUPS.map((g) => {
+    const items = g.ids.map((id) => modsMap.get(id)).filter(Boolean);
+    return `### ${g.title}\n` + items.map((m) => `- **${m.name}** (\`${m.id}\`): ${m.description || ''}`).join('\n');
+  }).join('\n\n');
+  writeOut('llms.txt', `# FerroHelm
+
+> Ultra-lightweight, cross-platform (Linux + Windows) modular server dashboard built in Rust and Svelte 5. 1.6-1.8 MB static musl binary, 0 MB idle RSS with systemd socket activation, and 21 Ed25519-signed on-demand external modules.
+
+- Website: ${SITE_URL}/
+- Downloads & module catalog: ${SITE_URL}/downloads/
+- GitHub Repository: ${REPO_URL}
+- License: MIT OR Apache-2.0
+- Linux one-liner installer: \`${INSTALL_CMD}\`
+- Official Ed25519 pubkey: \`${OFFICIAL_PUBKEY}\`
+
+## Documentation
+
+- [Overview & Quick Install](${SITE_URL}/readme/): Benchmarks, install flags, release signing, and cross-compilation.
+- [Architecture Spec](${SITE_URL}/docs/architecture/): Two-tier module runtime, IPC framing, privilege separation, and security model.
+- [Module Catalog](${SITE_URL}/docs/modules/): All 7 built-in modules and 21 external downloadable modules.
+- [Downloads](${SITE_URL}/downloads/): Direct binary archives (\`linux-x86_64\`, \`linux-aarch64\`, \`windows-x86_64\`), \`SHA256SUMS.txt\`, and standalone \`.tar.gz\` modules.
+
+## Static Marketplace Indexes
+
+- Linux x86_64: ${REPO_URL}/releases/latest/download/index-linux-x86_64.json
+- Linux ARM64 (aarch64): ${REPO_URL}/releases/latest/download/index-linux-aarch64.json
+- Windows x86_64: ${REPO_URL}/releases/latest/download/index-windows-x86_64.json
+
+## External Modules (${modsMap.size})
+
+${llmsMods}
+`);
+
+  const routes = sitemapEntries.map((e) => e.url);
+  console.log(`Built FerroHelm site -> ${path.relative(ROOT, DIST)} (${routes.length} pages, ${searchIndex.length} search entries, sitemap + robots + llms.txt)`);
 }
 
 main();

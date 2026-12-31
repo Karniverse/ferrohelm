@@ -297,6 +297,32 @@ fn write_unit_file(body: &Value) -> Value {
     }
 }
 
+#[cfg(unix)]
+fn read_service_logs(name: &str) -> Value {
+    if !valid_service_name(name) {
+        return json!({ "status": 400, "body": { "error": "invalid service name" } });
+    }
+    let out = Command::new("journalctl")
+        .args(["-u", name, "-n", "15", "--no-pager", "-o", "short-iso"])
+        .output();
+    match out {
+        Ok(o) => {
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            )
+            .trim()
+            .to_string();
+            json!({
+                "status": 200,
+                "body": { "ok": o.status.success(), "unit": name, "output": text }
+            })
+        }
+        Err(e) => json!({ "status": 500, "body": { "error": format!("journalctl unavailable: {e}") } }),
+    }
+}
+
 fn handle_http(params: &Value) -> Value {
     let method = params.get("method").and_then(|v| v.as_str()).unwrap_or("GET");
     let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("/");
@@ -331,11 +357,16 @@ fn handle_http(params: &Value) -> Value {
             read_unit_file(&name)
         }
         #[cfg(unix)]
+        ("GET", "/logs") => {
+            let name = query_param(_query, "unit").unwrap_or_default();
+            read_service_logs(&name)
+        }
+        #[cfg(unix)]
         ("POST", "/unit") => write_unit_file(body),
         #[cfg(not(unix))]
-        ("GET", "/unit") | ("POST", "/unit") => json!({
+        ("GET", "/unit") | ("GET", "/logs") | ("POST", "/unit") => json!({
             "status": 501,
-            "body": { "error": "Service unit editing is Linux/systemd only." }
+            "body": { "error": "Service unit editing and logs are Linux/systemd only." }
         }),
         _ => json!({ "status": 404, "body": { "error": "route not found" } }),
     }

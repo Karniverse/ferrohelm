@@ -123,7 +123,13 @@ async fn system_info(State(state): State<AppState>) -> Json<SystemInfo> {
 }
 
 async fn health() -> impl IntoResponse {
-    (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+        })),
+    )
 }
 
 async fn helper_status(State(state): State<AppState>) -> Json<crate::helper_client::HelperStatus> {

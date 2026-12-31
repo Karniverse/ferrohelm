@@ -1162,6 +1162,40 @@ fn helper_read_unit(pid: u32) -> String {
 }
 
 #[cfg(unix)]
+fn load_socket_activations() -> Vec<(u16, String, String)> {
+    // Returns (port, socket_unit, activates_service) from `systemctl list-sockets --output=json`.
+    let out = match Command::new(find_bin("systemctl"))
+        .args(["list-sockets", "--all", "--no-pager", "--output=json"])
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => return Vec::new(),
+    };
+    let Ok(arr) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return Vec::new();
+    };
+    let Some(items) = arr.as_array() else {
+        return Vec::new();
+    };
+    let mut res = Vec::new();
+    for item in items {
+        let listen = item.get("listen").and_then(|v| v.as_str()).unwrap_or("");
+        let sock_unit = item.get("unit").and_then(|v| v.as_str()).unwrap_or("");
+        let activates = item.get("activates").and_then(|v| v.as_str()).unwrap_or("");
+        if sock_unit.is_empty() || activates.is_empty() {
+            continue;
+        }
+        if let Some((_, p_str)) = listen.rsplit_once(':') {
+            let clean = p_str.trim_end_matches(']').split_whitespace().next().unwrap_or("");
+            if let Ok(p_num) = clean.parse::<u16>() {
+                res.push((p_num, sock_unit.to_string(), activates.to_string()));
+            }
+        }
+    }
+    res
+}
+
+#[cfg(unix)]
 fn run_port_owners(port: u16, end_port: Option<u16>, proto: FirewallProto) -> Result<serde_json::Value, String> {
     if port == 0 {
         return Err("port must be 1..=65535".into());
@@ -1246,12 +1280,30 @@ fn run_port_owners(port: u16, end_port: Option<u16>, proto: FirewallProto) -> Re
 
     let mut owners = Vec::new();
     let mut seen = std::collections::HashSet::<(String, u16, Option<u32>)>::new();
+    let socket_units = if sockets
+        .iter()
+        .any(|(_, _, _, ino)| inode_map.get(ino).map(|x| x.0 == 1).unwrap_or(false))
+    {
+        load_socket_activations()
+    } else {
+        Vec::new()
+    };
     for (p_label, addr, p_num, ino) in sockets {
         let info = inode_map.get(&ino);
         let pid = info.map(|x| x.0);
         if !seen.insert((p_label.clone(), p_num, pid)) {
             continue;
         }
+        let raw_unit = info.map(|x| x.3.as_str()).unwrap_or("");
+        let (systemd_unit, socket_unit) = if pid == Some(1) {
+            if let Some((_, sock_u, svc_u)) = socket_units.iter().find(|(p, _, _)| *p == p_num) {
+                (svc_u.as_str(), Some(sock_u.as_str()))
+            } else {
+                (raw_unit, None)
+            }
+        } else {
+            (raw_unit, None)
+        };
         owners.push(json!({
             "proto": p_label,
             "addr": addr,
@@ -1259,7 +1311,8 @@ fn run_port_owners(port: u16, end_port: Option<u16>, proto: FirewallProto) -> Re
             "pid": pid,
             "process": info.map(|x| x.1.as_str()).unwrap_or(""),
             "user": info.map(|x| x.2.as_str()).unwrap_or(""),
-            "systemd_unit": info.map(|x| x.3.as_str()).unwrap_or(""),
+            "systemd_unit": systemd_unit,
+            "socket_unit": socket_unit,
             "cmdline": info.map(|x| x.4.as_str()).unwrap_or(""),
         }));
     }
