@@ -55,6 +55,7 @@
     modules: [],
     vitals_interval_ms: 1500,
     process_interval_ms: 3000,
+    session_idle_mins: 30,
     ...DEFAULT_UI_PREFS,
     ...cachedPrefs,
     module_categories: {},
@@ -66,6 +67,11 @@
   let loadedBackendVersion = '';
   let newBackendVersion = $state('');
   let restartWatchTimer = null;
+  let idleRemainingSec = $state(0);
+  let idleDeadline = 0;
+  let lastActLocal = 0;
+  let lastActWrite = 0;
+  let loggingOut = false;
   let externalModules = $state([]);
   const initRoute = parseHashRoute();
   let activeTab = $state(initRoute.tab);
@@ -384,7 +390,9 @@
     }
   }
 
-  async function logout() {
+  async function logout(reasonMsg = 'Signed out safely.') {
+    if (loggingOut) return;
+    loggingOut = true;
     acctMenuOpen = false;
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
@@ -394,10 +402,80 @@
     session = null;
     mfaChallenge = '';
     mfaCode = '';
+    idleRemainingSec = 0;
     setCsrfToken('');
     sseStatus = 'idle';
-    showToast('Signed out safely.');
+    loggingOut = false;
+    showToast(typeof reasonMsg === 'string' ? reasonMsg : 'Signed out safely.');
   }
+
+  function fmtIdleCountdown(sec) {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
+  }
+
+  function resetIdleTimer(broadcast = true) {
+    const mins = Number(sysMeta.session_idle_mins || 0);
+    if (!session || mins <= 0) return;
+    const now = Date.now();
+    lastActLocal = now;
+    idleDeadline = now + mins * 60_000;
+    idleRemainingSec = mins * 60;
+    if (broadcast && now - lastActWrite >= 3000) {
+      lastActWrite = now;
+      try {
+        localStorage.setItem('fh-last-activity', String(now));
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+  }
+
+  $effect(() => {
+    const active = Boolean(session);
+    const mins = Number(sysMeta.session_idle_mins || 0);
+    if (!active || mins <= 0) {
+      idleRemainingSec = 0;
+      return;
+    }
+    resetIdleTimer(true);
+    const onAct = () => {
+      const now = Date.now();
+      if (now - lastActLocal < 1000) return;
+      resetIdleTimer(true);
+    };
+    const onStorage = (e) => {
+      if (e.key === 'fh-last-activity' && e.newValue) {
+        const ts = Number(e.newValue);
+        if (Number.isFinite(ts) && ts > lastActLocal) {
+          lastActLocal = ts;
+          idleDeadline = ts + mins * 60_000;
+          idleRemainingSec = Math.max(0, Math.ceil((idleDeadline - Date.now()) / 1000));
+        }
+      }
+    };
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((idleDeadline - Date.now()) / 1000));
+      idleRemainingSec = rem;
+      if (rem <= 0) {
+        clearInterval(timer);
+        logout('Signed out due to inactivity.');
+      }
+    };
+    const events = ['pointerdown', 'keydown', 'mousemove', 'scroll', 'wheel', 'touchstart'];
+    events.forEach((ev) => window.addEventListener(ev, onAct, { passive: true }));
+    window.addEventListener('storage', onStorage);
+    const timer = setInterval(tick, 1000);
+    return () => {
+      clearInterval(timer);
+      events.forEach((ev) => window.removeEventListener(ev, onAct));
+      window.removeEventListener('storage', onStorage);
+    };
+  });
 
   function setTheme(choice) {
     themeChoice = choice;
@@ -678,6 +756,21 @@
             </button>
           </div>
 
+          {#if Number(sysMeta.session_idle_mins || 0) > 0 && idleRemainingSec > 0}
+            <button
+              class={`btn ghost sm mono ${idleRemainingSec <= 30 ? 'err' : ''}`}
+              style={`display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 8px;border:1px solid ${idleRemainingSec <= 30 ? 'var(--err, #ef4444)' : idleRemainingSec <= 120 ? 'var(--warn, #f59e0b)' : 'var(--border)'};color:${idleRemainingSec <= 30 ? 'var(--err, #ef4444)' : idleRemainingSec <= 120 ? 'var(--warn, #f59e0b)' : 'var(--text-muted)'};`}
+              onclick={() => { resetIdleTimer(true); showToast('Session inactivity timer reset.'); }}
+              title="Inactivity auto-logout countdown (resets on activity — click to reset now, configure in Settings)"
+              aria-label={`Auto logout in ${fmtIdleCountdown(idleRemainingSec)}`}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+              </svg>
+              <span>{fmtIdleCountdown(idleRemainingSec)}</span>
+            </button>
+          {/if}
+
           <div class="acct-wrap">
             <button
               class="acct-btn"
@@ -721,7 +814,7 @@
                   </a>
                 {/if}
                 <div class="acct-divider"></div>
-                <button class="acct-item danger" role="menuitem" onclick={logout}>
+                <button class="acct-item danger" role="menuitem" onclick={() => logout()}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" /></svg>
                   <span>Sign out</span>
                 </button>
@@ -732,6 +825,14 @@
       </header>
 
       <main class="content" class:flush={activeTab === 'terminal'}>
+        {#if Number(sysMeta.session_idle_mins || 0) > 0 && idleRemainingSec > 0 && idleRemainingSec <= 60}
+          <div class="alert" style={`display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;border-color:${idleRemainingSec <= 30 ? 'var(--err, #ef4444)' : 'var(--warn, #f59e0b)'};background:var(--warn-soft, var(--surface-elev));`}>
+            <span style="flex:1;min-width:200px;">
+              Signing out in <strong class="mono">{fmtIdleCountdown(idleRemainingSec)}</strong> due to inactivity.
+            </span>
+            <button class="btn primary sm" onclick={() => resetIdleTimer(true)}>Stay signed in</button>
+          </div>
+        {/if}
         {#if newBackendVersion}
           <div class="alert ok" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
             <span style="flex:1;min-width:200px;">

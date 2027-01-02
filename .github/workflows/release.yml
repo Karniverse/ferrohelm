@@ -213,7 +213,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/ferrohelm" "$OUT/"
           cp "target/${{ matrix.target }}/release/ferrohelm-helper" "$OUT/"
           cp "target/${{ matrix.target }}/release/fh-sign" "$OUT/"
-          for mod in services storage network firewall containers packages users scheduler web-proxy shares backups metrics-history alerts databases dns mail power tunnels vms apps scripts; do
+          for mod in services storage disk-usage gpio network firewall containers packages users scheduler web-proxy shares backups metrics-history alerts databases dns mail power tunnels vms apps scripts; do
             mkdir -p "$OUT/modules/mod-$mod"
             cp "target/${{ matrix.target }}/release/ferrohelm-mod-$mod" "$OUT/modules/mod-$mod/"
             cp "modules/mod-$mod/manifest.json" "modules/mod-$mod/ui.js" "$OUT/modules/mod-$mod/"
@@ -223,12 +223,12 @@ jobs:
           tar -C release -czf "release/${NAME}.tar.gz" "$NAME"
           # Also export standalone per-module .tar.gz bundles for manual upload & GitHub Releases marketplace.
           mkdir -p release/standalone
-          for mod in services storage network firewall containers packages users scheduler web-proxy shares backups metrics-history alerts databases dns mail power tunnels vms apps scripts; do
+          for mod in services storage disk-usage gpio network firewall containers packages users scheduler web-proxy shares backups metrics-history alerts databases dns mail power tunnels vms apps scripts; do
             tar -C "$OUT/modules/mod-$mod" -czf "release/standalone/mod-${mod}-${{ matrix.target }}.tar.gz" "ferrohelm-mod-$mod" manifest.json ui.js
           done
           SIZE=$(du -h "$OUT/ferrohelm" | cut -f1)
           HELP_SIZE=$(du -h "$OUT/ferrohelm-helper" | cut -f1)
-          echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\` (incl. 21 external modules)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### ${{ matrix.target }} — core \`$SIZE\`, helper \`$HELP_SIZE\` (incl. 23 external modules)" >> "$GITHUB_STEP_SUMMARY"
       - name: Package zip (Windows)
         if: ${{ !matrix.use_zig }}
         shell: pwsh
@@ -239,7 +239,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$out" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/ferrohelm.exe" "$out/"
           Copy-Item "target/${{ matrix.target }}/release/fh-sign.exe" "$out/"
-          foreach ($mod in @('services','storage','network','firewall','containers','packages','users','scheduler','web-proxy','shares','backups','metrics-history','alerts','databases','dns','mail','power','tunnels','vms','apps','scripts')) {
+          foreach ($mod in @('services','storage','disk-usage','network','firewall','containers','packages','users','scheduler','web-proxy','shares','backups','metrics-history','alerts','databases','dns','mail','power','tunnels','vms','apps','scripts')) {
             New-Item -ItemType Directory -Force -Path "$out/modules/mod-$mod" | Out-Null
             Copy-Item "target/${{ matrix.target }}/release/ferrohelm-mod-$mod.exe" "$out/modules/mod-$mod/"
             Copy-Item "modules/mod-$mod/manifest.json", "modules/mod-$mod/ui.js" "$out/modules/mod-$mod/"
@@ -247,11 +247,11 @@ jobs:
           Copy-Item README.md, LICENSE.md "$out/"
           Compress-Archive -Path "$out/*" -DestinationPath "release/$name.zip" -Force
           New-Item -ItemType Directory -Force -Path "release/standalone" | Out-Null
-          foreach ($mod in @('services','storage','network','firewall','containers','packages','users','scheduler','web-proxy','shares','backups','metrics-history','alerts','databases','dns','mail','power','tunnels','vms','apps','scripts')) {
+          foreach ($mod in @('services','storage','disk-usage','network','firewall','containers','packages','users','scheduler','web-proxy','shares','backups','metrics-history','alerts','databases','dns','mail','power','tunnels','vms','apps','scripts')) {
             tar -C "$out/modules/mod-$mod" -czf "release/standalone/mod-$mod-${{ matrix.target }}.tar.gz" "ferrohelm-mod-$mod.exe" manifest.json ui.js
           }
           $mb = [math]::Round((Get-Item "$out/ferrohelm.exe").Length / 1MB, 2)
-          "### ${{ matrix.target }} — core ``$mb MB`` (incl. 21 external modules)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "### ${{ matrix.target }} — core ``$mb MB`` (incl. 22 external modules)" | Add-Content $env:GITHUB_STEP_SUMMARY
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ matrix.target }}
@@ -368,7 +368,7 @@ jobs:
           make_latest: false
           generate_release_notes: false
           body: |
-            Standalone signed `.tar.gz` external module bundles for **FerroHelm ${{ needs.meta.outputs.tag }}** (`21` modules × `3` targets).
+            Standalone signed `.tar.gz` external module bundles for **FerroHelm ${{ needs.meta.outputs.tag }}** (`23` Linux / `22` Windows modules).
 
             - **Recommended:** install or update in one click from **Modules** / **Updates** inside FerroHelm, or browse categorized downloads at https://ferrohelm.karmukil.in/downloads/
             - **Signatures:** Ed25519 signatures are embedded directly inside `index-{linux-x86_64,linux-aarch64,windows-x86_64}.json` on the main [`${{ needs.meta.outputs.tag }}`](https://github.com/${{ github.repository }}/releases/tag/${{ needs.meta.outputs.tag }}) release.
@@ -387,7 +387,7 @@ jobs:
           generate_release_notes: true
           body: |
             **Direct Downloads & Categorized Module Catalog:** https://ferrohelm.karmukil.in/downloads/
-            **Standalone Module Bundles (63 `.tar.gz`):** [`${{ needs.meta.outputs.modules_tag }}`](https://github.com/${{ github.repository }}/releases/tag/${{ needs.meta.outputs.modules_tag }}) *(signatures embedded in `index-*.json`)*
+            **Standalone Module Bundles (68 `.tar.gz`):** [`${{ needs.meta.outputs.modules_tag }}`](https://github.com/${{ github.repository }}/releases/tag/${{ needs.meta.outputs.modules_tag }}) *(signatures embedded in `index-*.json`)*
 
             ---
           fail_on_unmatched_files: false

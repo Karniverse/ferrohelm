@@ -459,6 +459,93 @@ fn write_config(body: &Value) -> Value {
     }
 }
 
+#[cfg(any(unix, test))]
+fn validate_kdl_balanced(content: &str) -> Result<(), String> {
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut depth = 0i32;
+    let mut open_line = 1usize;
+    let mut in_str = false;
+    let mut in_line_comment = false;
+    let mut block_comment = 0i32;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            in_line_comment = false;
+            i += 1;
+            continue;
+        }
+        if in_line_comment {
+            i += 1;
+            continue;
+        }
+        if block_comment > 0 {
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                block_comment += 1;
+                i += 2;
+                continue;
+            }
+            if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                block_comment -= 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                if bytes[i + 1] == b'\n' {
+                    line += 1;
+                }
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            block_comment = 1;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'{' {
+            if depth == 0 {
+                open_line = line;
+            }
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth < 0 {
+                return Err(format!("KDL syntax error: unexpected '}}' at line {line}"));
+            }
+        }
+        i += 1;
+    }
+    if in_str {
+        return Err("KDL syntax error: unclosed double-quoted string".into());
+    }
+    if block_comment > 0 {
+        return Err("KDL syntax error: unclosed block comment /* ... */".into());
+    }
+    if depth != 0 {
+        return Err(format!("KDL syntax error: unclosed '{{' opened at line {open_line}"));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn run_validate(body: &Value) -> Value {
     let server = body.get("server").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -509,6 +596,54 @@ fn run_validate(body: &Value) -> Value {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let stderr = String::from_utf8_lossy(&out.stderr);
             let combined = format!("{stdout}{stderr}").trim().to_string();
+            // Ferron 2.x (e.g. 2.8.1) lacks `validate`/`doctor` subcommands (added in Ferron 3).
+            if server == "ferron" && !out.status.success() && combined.contains("unrecognized subcommand") {
+                let raw_cfg = std::fs::read_to_string(path)
+                    .or_else(|_| {
+                        helper_rpc(HelperOp::ConfigRead { path: path.to_string() }, 6)
+                            .map(|v| v.get("content").and_then(Value::as_str).unwrap_or("").to_string())
+                    });
+                return match raw_cfg {
+                    Ok(content) => match validate_kdl_balanced(&content) {
+                        Ok(()) if mode == "doctor" => json!({
+                            "status": 200,
+                            "body": {
+                                "ok": true,
+                                "exit_code": 0,
+                                "command": format!("KDL check ({path})"),
+                                "output": "Ferron 2.x does not include the 'doctor' subcommand (added in Ferron 3).\nBuilt-in KDL brace/string check passed.",
+                            }
+                        }),
+                        Ok(()) => json!({
+                            "status": 200,
+                            "body": {
+                                "ok": true,
+                                "exit_code": 0,
+                                "command": format!("KDL check ({path})"),
+                                "output": "Ferron 2.x lacks the 'validate' subcommand (added in Ferron 3).\nBuilt-in KDL brace/string/comment check passed.",
+                            }
+                        }),
+                        Err(err) => json!({
+                            "status": 200,
+                            "body": {
+                                "ok": false,
+                                "exit_code": 1,
+                                "command": format!("KDL check ({path})"),
+                                "output": err,
+                            }
+                        }),
+                    },
+                    Err(e) => json!({
+                        "status": 200,
+                        "body": {
+                            "ok": false,
+                            "exit_code": 1,
+                            "command": label,
+                            "output": format!("Ferron 2.x lacks '{mode}' and config could not be read: {e}"),
+                        }
+                    }),
+                };
+            }
             json!({
                 "status": 200,
                 "body": {
@@ -718,5 +853,14 @@ mod tests {
         assert!(validate_web_path("/etc/fstab").is_err());
         assert!(validate_web_path("/etc/shadow").is_err());
         assert!(validate_web_path("/etc/ferron/../shadow").is_err());
+    }
+
+    #[test]
+    fn kdl_balance_checker() {
+        assert!(validate_kdl_balanced("app.example.com {\n  proxy \"http://127.0.0.1:8080\" // }\n}\n").is_ok());
+        assert!(validate_kdl_balanced("/* { unclosed */ a { b \"{}\" }\n").is_ok());
+        assert!(validate_kdl_balanced("a {\n  proxy \"x\"\n").is_err());
+        assert!(validate_kdl_balanced("a { }\n}\n").is_err());
+        assert!(validate_kdl_balanced("a { b \"unterminated }\n").is_err());
     }
 }

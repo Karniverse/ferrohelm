@@ -7,6 +7,8 @@ members = [
     "crates/fh-sign",
     "modules/mod-services",
     "modules/mod-storage",
+    "modules/mod-disk-usage",
+    "modules/mod-gpio",
     "modules/mod-network",
     "modules/mod-firewall",
     "modules/mod-containers",

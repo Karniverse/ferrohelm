@@ -131,7 +131,9 @@ async fn market_index(State(state): State<AppState>) -> Json<serde_json::Value> 
 
     let catalog = vec![
         CatalogItem { id: "services", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["ipc_dbus", "sys_privileged"], description: "systemd units & timers or Windows SCM services (available in modules/mod-services)." },
-        CatalogItem { id: "storage", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["sys_privileged", "fs_write"], description: "Disks, mounts/fstab/autofs, LVM/Btrfs/ZFS, SMART, RAID." },
+        CatalogItem { id: "storage", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["sys_privileged", "fs_write"], description: "Disks, SMART/NVMe health scores, GParted-style partition bars, mount/unmount/fstab, label, format & delete." },
+        CatalogItem { id: "disk-usage", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["fs_read"], description: "WizTree-style disk space analyzer with squarified treemap, top 50 files & extensions (read-only)." },
+        CatalogItem { id: "gpio", category: "Core OS Admin", os: &["linux"], capabilities: &["sys_privileged", "fs_write"], description: "SBC GPIO control (latch/pulse/labels/pinouts), PWM, edge watch, I2C scanner & thermal fan rules." },
         CatalogItem { id: "network", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "NICs, IP/DNS/routes (ip -j), Wi-Fi, Wake-on-LAN." },
         CatalogItem { id: "firewall", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "nftables / ufw / fail2ban or Windows Firewall." },
         CatalogItem { id: "users", category: "Core OS Admin", os: &["linux", "windows"], capabilities: &["sys_privileged"], description: "Users, groups, SSH keys, sudoers." },
@@ -346,13 +348,20 @@ async fn proxy_module(
     if is_mutating {
         // Privileged or state-mutating external modules require Admin role.
         let min_role = match id.as_str() {
-            "services" | "firewall" | "packages" | "power" | "storage" | "users" | "scheduler"
+            "services" | "firewall" | "packages" | "power" | "storage" | "gpio" | "users" | "scheduler"
             | "web-proxy" | "shares" | "dns" | "mail" | "apps" | "vms" | "tunnels" | "scripts"
             | "alerts" | "backups" | "metrics-history" => Role::Admin,
             _ => Role::Operator,
         };
         if let Err(r) = require_min_role(&session, min_role) {
             return r;
+        }
+        // Block Bearer API tokens from executing destructive storage & hardware GPIO operations.
+        if matches!(id.as_str(), "storage" | "gpio") && session.via_token {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                "storage and GPIO modifications require an interactive browser session (API tokens are blocked)",
+            );
         }
     }
     #[cfg(feature = "mod-auth")]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build and pack ALL 21 installable signed external module bundles (.tar.gz + .sig + .meta.json + index.json)
+# Build and pack ALL 23 Linux installable signed external module bundles (.tar.gz + .sig + .meta.json + index.json)
 # into dist-modules/linux-<arch>/ (gitignored).
 set -euo pipefail
 
@@ -12,7 +12,7 @@ OUT_DIR="$REPO_ROOT/dist-modules/linux-$ARCH"
 KEY_DIR="$REPO_ROOT/dist-modules/.keys"
 STAGE_DIR="$REPO_ROOT/dist-modules/.stage"
 MODULES=(
-  services storage network firewall containers packages users scheduler
+  services storage disk-usage gpio network firewall containers packages users scheduler
   web-proxy shares backups
   metrics-history alerts databases dns mail power tunnels vms apps scripts
 )

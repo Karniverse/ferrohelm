@@ -207,6 +207,159 @@ pub fn validate_cron_user(user: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Filesystem choices allowed when formatting a partition through `ferrohelm-helper`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiskFsType {
+    Ext4,
+    Btrfs,
+    Xfs,
+    Exfat,
+    Vfat,
+    Swap,
+}
+
+impl DiskFsType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ext4 => "ext4",
+            Self::Btrfs => "btrfs",
+            Self::Xfs => "xfs",
+            Self::Exfat => "exfat",
+            Self::Vfat => "vfat",
+            Self::Swap => "swap",
+        }
+    }
+
+    pub fn parted_fs_type(self) -> &'static str {
+        match self {
+            Self::Ext4 => "ext4",
+            Self::Btrfs => "btrfs",
+            Self::Xfs => "xfs",
+            Self::Exfat | Self::Vfat => "fat32",
+            Self::Swap => "linux-swap",
+        }
+    }
+}
+
+/// Non-destructive SMART self-test duration selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SmartSelfTestKind {
+    Short,
+    Long,
+}
+
+impl SmartSelfTestKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Short => "short",
+            Self::Long => "long",
+        }
+    }
+}
+
+/// Typed, allowlisted Linux GPIO / PWM / I2C hardware operations (zero raw shell).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum GpioOp {
+    ListChips,
+    ReadLine {
+        chip: String,
+        offset: u32,
+    },
+    SetOutput {
+        chip: String,
+        offset: u32,
+        value: u8,
+        #[serde(default)]
+        active_low: bool,
+    },
+    PulseOutput {
+        chip: String,
+        offset: u32,
+        value: u8,
+        duration_ms: u32,
+        #[serde(default)]
+        active_low: bool,
+    },
+    ReleaseLine {
+        chip: String,
+        offset: u32,
+    },
+    ListHeld,
+    ReleaseAll,
+    ListPwm,
+    SetPwm {
+        chip: u32,
+        channel: u32,
+        enabled: bool,
+        freq_hz: u32,
+        duty_pct: u8,
+    },
+    PollEdge {
+        chip: String,
+        offset: u32,
+        timeout_ms: u32,
+    },
+    ScanI2c,
+    ReadThermals,
+}
+
+/// Typed, allowlisted GParted-style disk & partition operations (zero raw shell).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum DiskOp {
+    ProbeFreeSpace {
+        device: String,
+    },
+    Mount {
+        device: String,
+        target: String,
+    },
+    Unmount {
+        target: String,
+    },
+    FstabAdd {
+        uuid: String,
+        target: String,
+        fs_type: String,
+        #[serde(default)]
+        options: Option<String>,
+    },
+    FstabRemove {
+        uuid_or_target: String,
+    },
+    SetLabel {
+        device: String,
+        fs_type: String,
+        label: String,
+    },
+    CreatePartition {
+        disk: String,
+        start_bytes: u64,
+        end_bytes: u64,
+        #[serde(default)]
+        fs_type: Option<DiskFsType>,
+    },
+    FormatPartition {
+        device: String,
+        fs_type: DiskFsType,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    DeletePartition {
+        device: String,
+    },
+    SmartInfo {
+        device: String,
+    },
+    SmartSelfTest {
+        device: String,
+        kind: SmartSelfTestKind,
+    },
+}
+
 /// Explicit allowlisted operations executable by `ferrohelm-helper`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -299,6 +452,298 @@ pub enum HelperOp {
     SelfUpdate {
         tag: String,
     },
+    DiskOp {
+        action: DiskOp,
+    },
+    GpioOp {
+        action: GpioOp,
+    },
+}
+
+/// Validates a Linux GPIO character device name (strictly `gpiochip0`..`gpiochip31`).
+pub fn validate_gpio_chip(chip: &str) -> Result<u32, &'static str> {
+    let Some(rest) = chip.strip_prefix("gpiochip") else {
+        return Err("gpio chip must match 'gpiochip<N>'");
+    };
+    if rest.is_empty() || rest.len() > 3 || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("gpio chip number must be digits only");
+    }
+    let num: u32 = rest.parse().map_err(|_| "invalid gpio chip number")?;
+    if num > 31 {
+        return Err("gpio chip index out of range (0-31)");
+    }
+    Ok(num)
+}
+
+/// Validates a GPIO line offset inside a chip (`0..=511`).
+pub fn validate_gpio_offset(offset: u32) -> Result<(), &'static str> {
+    if offset > 511 {
+        return Err("gpio line offset out of range (0-511)");
+    }
+    Ok(())
+}
+
+/// Validates a GPIO logic level (`0` or `1`).
+pub fn validate_gpio_value(val: u8) -> Result<(), &'static str> {
+    if val <= 1 {
+        Ok(())
+    } else {
+        Err("gpio logic value must be 0 or 1")
+    }
+}
+
+/// Validates a momentary GPIO pulse duration (`10..=5000` ms).
+pub fn validate_pulse_ms(ms: u32) -> Result<(), &'static str> {
+    if (10..=5000).contains(&ms) {
+        Ok(())
+    } else {
+        Err("pulse duration must be 10-5000 ms")
+    }
+}
+
+/// Validates Linux hardware PWM parameters.
+pub fn validate_pwm_params(chip: u32, channel: u32, freq_hz: u32, duty_pct: u8) -> Result<(), &'static str> {
+    if chip > 15 {
+        return Err("pwm chip index out of range (0-15)");
+    }
+    if channel > 15 {
+        return Err("pwm channel index out of range (0-15)");
+    }
+    if !(1..=100_000).contains(&freq_hz) {
+        return Err("pwm frequency must be 1-100000 Hz");
+    }
+    if duty_pct > 100 {
+        return Err("pwm duty cycle must be 0-100%");
+    }
+    Ok(())
+}
+
+/// Validates an I2C bus index (`0..=31`).
+pub fn validate_i2c_bus(bus: u32) -> Result<(), &'static str> {
+    if bus <= 31 {
+        Ok(())
+    } else {
+        Err("i2c bus index out of range (0-31)")
+    }
+}
+
+/// Validates a whole-disk Linux block device path (e.g. `/dev/sda`, `/dev/nvme0n1`, `/dev/mmcblk0`).
+pub fn validate_whole_disk_device(dev: &str) -> Result<(), &'static str> {
+    let Some(name) = dev.strip_prefix("/dev/") else {
+        return Err("device must start with /dev/");
+    };
+    if name.is_empty() || name.contains('/') || name.contains("..") {
+        return Err("invalid block device path");
+    }
+    for prefix in ["xvd", "sd", "vd"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_lowercase()) {
+                return Ok(());
+            }
+            return Err("whole-disk name must not include a partition number");
+        }
+    }
+    if let Some(rest) = name.strip_prefix("nvme") {
+        let Some((ctrl, ns)) = rest.split_once('n') else {
+            return Err("invalid nvme disk path");
+        };
+        if !ctrl.is_empty()
+            && !ns.is_empty()
+            && ctrl.bytes().all(|c| c.is_ascii_digit())
+            && ns.bytes().all(|c| c.is_ascii_digit())
+        {
+            return Ok(());
+        }
+        return Err("invalid nvme whole-disk path");
+    }
+    if let Some(rest) = name.strip_prefix("mmcblk") {
+        if !rest.is_empty() && rest.bytes().all(|c| c.is_ascii_digit()) {
+            return Ok(());
+        }
+        return Err("invalid mmcblk whole-disk path");
+    }
+    Err("unsupported or disallowed block device")
+}
+
+/// Splits a partition device path into `(whole_disk, partition_number)`.
+/// Strictly rejects whole disks (e.g. `/dev/sda` fails, `/dev/sda3` -> `("/dev/sda", 3)`).
+pub fn split_partition_device(dev: &str) -> Result<(String, u32), &'static str> {
+    let Some(name) = dev.strip_prefix("/dev/") else {
+        return Err("partition device must start with /dev/");
+    };
+    if name.is_empty() || name.contains('/') || name.contains("..") {
+        return Err("invalid partition device path");
+    }
+    for prefix in ["xvd", "sd", "vd"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            let letter_end = rest.bytes().take_while(|c| c.is_ascii_lowercase()).count();
+            let letters = &rest[..letter_end];
+            let digits = &rest[letter_end..];
+            if !letters.is_empty()
+                && !digits.is_empty()
+                && digits.bytes().all(|c| c.is_ascii_digit())
+            {
+                let num: u32 = digits.parse().map_err(|_| "invalid partition number")?;
+                if (1..=128).contains(&num) {
+                    return Ok((format!("/dev/{prefix}{letters}"), num));
+                }
+            }
+            return Err("expected a numbered partition (e.g. /dev/sda3), not a whole disk");
+        }
+    }
+    for prefix in ["nvme", "mmcblk"] {
+        if name.starts_with(prefix) {
+            if let Some((disk_part, num_part)) = name.rsplit_once('p') {
+                let full_disk = format!("/dev/{disk_part}");
+                if validate_whole_disk_device(&full_disk).is_ok()
+                    && !num_part.is_empty()
+                    && num_part.bytes().all(|c| c.is_ascii_digit())
+                {
+                    let num: u32 = num_part.parse().map_err(|_| "invalid partition number")?;
+                    if (1..=128).contains(&num) {
+                        return Ok((full_disk, num));
+                    }
+                }
+            }
+            return Err("expected a numbered partition (e.g. /dev/nvme0n1p2), not a whole disk");
+        }
+    }
+    Err("unsupported or disallowed partition device")
+}
+
+/// Validates either a whole-disk device or a numbered partition device.
+pub fn validate_block_device(dev: &str) -> Result<(), &'static str> {
+    if validate_whole_disk_device(dev).is_ok() || split_partition_device(dev).is_ok() {
+        Ok(())
+    } else {
+        Err("unsupported or disallowed block device path")
+    }
+}
+
+/// Validates a mount target strictly inside `/mnt/`, `/media/`, or `/srv/`.
+pub fn validate_mount_target(path: &str) -> Result<(), &'static str> {
+    if path.is_empty() || path.len() > 128 {
+        return Err("mount target must be 1-128 characters");
+    }
+    if !(path.starts_with("/mnt/") || path.starts_with("/media/") || path.starts_with("/srv/")) {
+        return Err("mount target must be under /mnt/, /media/, or /srv/");
+    }
+    if path.ends_with('/') || path.contains("//") {
+        return Err("mount target must not contain empty path segments or trailing '/'");
+    }
+    if path.split('/').any(|s| s == "." || s == "..") {
+        return Err("mount target must not contain '.' or '..'");
+    }
+    if !path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'.'))
+    {
+        return Err("mount target contains disallowed characters (no spaces or shell characters)");
+    }
+    Ok(())
+}
+
+/// Returns true for OS-critical mount points that must never be unmounted or modified.
+pub fn is_protected_mount_point(mp: &str) -> bool {
+    let clean = if mp.len() > 1 { mp.trim_end_matches('/') } else { mp };
+    matches!(
+        clean,
+        "/" | "/boot"
+            | "/boot/efi"
+            | "/efi"
+            | "/var"
+            | "/usr"
+            | "/etc"
+            | "/home"
+            | "/lib"
+            | "/lib64"
+            | "/bin"
+            | "/sbin"
+            | "/opt"
+            | "/root"
+            | "/run"
+            | "/dev"
+            | "/proc"
+            | "/sys"
+            | "/snap"
+    ) || clean.starts_with("/boot/")
+        || clean.starts_with("/usr/")
+        || clean.starts_with("/etc/")
+        || clean.starts_with("/lib/")
+        || clean.starts_with("/lib64/")
+        || clean.starts_with("/bin/")
+        || clean.starts_with("/sbin/")
+        || clean.starts_with("/run/")
+        || clean.starts_with("/dev/")
+        || clean.starts_with("/proc/")
+        || clean.starts_with("/sys/")
+        || clean.starts_with("/var/lib/ferrohelm")
+}
+
+/// Validates a filesystem UUID for `/etc/fstab`.
+pub fn validate_fstab_uuid(uuid: &str) -> Result<(), &'static str> {
+    if uuid.len() < 4 || uuid.len() > 64 {
+        return Err("UUID must be 4-64 characters");
+    }
+    if !uuid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+        return Err("UUID contains disallowed characters");
+    }
+    Ok(())
+}
+
+/// Validates a filesystem type written to `/etc/fstab` or used for labeling.
+pub fn validate_fstab_fs_type(fs: &str) -> Result<(), &'static str> {
+    match fs.to_ascii_lowercase().as_str() {
+        "ext4" | "ext3" | "ext2" | "btrfs" | "xfs" | "ntfs" | "ntfs3" | "exfat" | "vfat"
+        | "swap" | "auto" => Ok(()),
+        _ => Err("unsupported filesystem type"),
+    }
+}
+
+/// Validates comma-separated `/etc/fstab` mount options.
+pub fn validate_fstab_options(opts: &str) -> Result<(), &'static str> {
+    if opts.is_empty() || opts.len() > 128 || opts.starts_with('-') {
+        return Err("mount options must be 1-128 characters");
+    }
+    if !opts
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'=' | b'.' | b',' | b'-'))
+    {
+        return Err("mount options contain disallowed characters");
+    }
+    if opts.split(',').any(str::is_empty) {
+        return Err("mount options contain an empty token");
+    }
+    Ok(())
+}
+
+/// Validates a filesystem label with filesystem-specific length limits.
+pub fn validate_fs_label(fs: &str, label: &str) -> Result<(), &'static str> {
+    if label.is_empty() {
+        return Ok(());
+    }
+    if label.starts_with('-') {
+        return Err("label must not start with '-'");
+    }
+    let max_len = match fs.to_ascii_lowercase().as_str() {
+        "vfat" | "fat32" | "fat" => 11,
+        "xfs" => 12,
+        "exfat" => 15,
+        "ext4" | "ext3" | "ext2" | "swap" => 16,
+        "ntfs" | "ntfs3" => 32,
+        "btrfs" => 255,
+        _ => return Err("unsupported filesystem for labeling"),
+    };
+    if label.len() > max_len {
+        return Err("label exceeds maximum length for this filesystem");
+    }
+    if !label
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b' '))
+    {
+        return Err("label may only contain ASCII letters, digits, spaces, '_', '.', or '-'");
+    }
+    Ok(())
 }
 
 /// Validates a non-root local OS username linkable to a FerroHelm account.
@@ -793,5 +1238,91 @@ mod tests {
         assert!(validate_cron_user("root").is_ok());
         assert!(validate_cron_user("KarMukil").is_ok());
         assert!(validate_cron_user("bad;id").is_err());
+    }
+
+    #[test]
+    fn disk_op_validators_block_unsafe_targets() {
+        assert!(validate_whole_disk_device("/dev/sda").is_ok());
+        assert!(validate_whole_disk_device("/dev/sdb").is_ok());
+        assert!(validate_whole_disk_device("/dev/nvme0n1").is_ok());
+        assert!(validate_whole_disk_device("/dev/mmcblk0").is_ok());
+        assert!(validate_whole_disk_device("/dev/vda").is_ok());
+        assert!(validate_whole_disk_device("/dev/sda1").is_err());
+        assert!(validate_whole_disk_device("/dev/nvme0n1p2").is_err());
+        assert!(validate_whole_disk_device("/dev/loop0").is_err());
+        assert!(validate_whole_disk_device("/dev/sda;id").is_err());
+        assert!(validate_whole_disk_device("sda").is_err());
+
+        assert_eq!(split_partition_device("/dev/sda3").unwrap(), ("/dev/sda".into(), 3));
+        assert_eq!(split_partition_device("/dev/nvme0n1p2").unwrap(), ("/dev/nvme0n1".into(), 2));
+        assert_eq!(split_partition_device("/dev/mmcblk0p1").unwrap(), ("/dev/mmcblk0".into(), 1));
+        assert_eq!(split_partition_device("/dev/vdb12").unwrap(), ("/dev/vdb".into(), 12));
+        assert!(split_partition_device("/dev/sda").is_err());
+        assert!(split_partition_device("/dev/nvme0n1").is_err());
+        assert!(split_partition_device("/dev/sda0").is_err());
+        assert!(split_partition_device("/dev/sda999").is_err());
+        assert!(split_partition_device("/dev/../sda1").is_err());
+
+        assert!(validate_mount_target("/mnt/data").is_ok());
+        assert!(validate_mount_target("/media/extra_drive").is_ok());
+        assert!(validate_mount_target("/srv/backups/disk1").is_ok());
+        assert!(validate_mount_target("/mnt/").is_err());
+        assert!(validate_mount_target("/etc").is_err());
+        assert!(validate_mount_target("/").is_err());
+        assert!(validate_mount_target("/mnt/../etc").is_err());
+        assert!(validate_mount_target("/mnt/bad space").is_err());
+        assert!(validate_mount_target("/mnt/a;id").is_err());
+
+        assert!(is_protected_mount_point("/"));
+        assert!(is_protected_mount_point("/boot/efi"));
+        assert!(is_protected_mount_point("/boot/efi/"));
+        assert!(is_protected_mount_point("/home"));
+        assert!(is_protected_mount_point("/var/lib/ferrohelm"));
+        assert!(!is_protected_mount_point("/mnt/extra"));
+        assert!(!is_protected_mount_point("/media/KarMukil/ExTra Storage"));
+
+        assert!(validate_fstab_uuid("ABCD-1234").is_ok());
+        assert!(validate_fstab_uuid("a1b2c3d4-e5f6-7890-abcd-ef1234567890").is_ok());
+        assert!(validate_fstab_uuid("bad uuid").is_err());
+        assert!(validate_fstab_fs_type("ext4").is_ok());
+        assert!(validate_fstab_fs_type("ntfs3").is_ok());
+        assert!(validate_fstab_fs_type("tmpfs").is_err());
+        assert!(validate_fstab_options("defaults,nofail,noatime").is_ok());
+        assert!(validate_fstab_options("uid=1000,gid=1000").is_ok());
+        assert!(validate_fstab_options("defaults\n#evil").is_err());
+        assert!(validate_fstab_options("-bad").is_err());
+        assert!(validate_fs_label("ext4", "Media_01").is_ok());
+        assert!(validate_fs_label("ext4", "waytoolongext4label").is_err());
+        assert!(validate_fs_label("vfat", "EFI").is_ok());
+        assert!(validate_fs_label("vfat", "TOO_LONG_FAT").is_err());
+        assert!(validate_fs_label("ext4", "-flag").is_err());
+        assert!(validate_fs_label("ext4", "bad;cmd").is_err());
+    }
+
+    #[test]
+    fn gpio_and_pwm_validators_reject_unsafe_inputs() {
+        assert_eq!(validate_gpio_chip("gpiochip0").unwrap(), 0);
+        assert_eq!(validate_gpio_chip("gpiochip3").unwrap(), 3);
+        assert!(validate_gpio_chip("/dev/gpiochip0").is_err());
+        assert!(validate_gpio_chip("gpiochip99").is_err());
+        assert!(validate_gpio_chip("gpiochip../x").is_err());
+        assert!(validate_gpio_chip("gpio0").is_err());
+        assert!(validate_gpio_offset(0).is_ok());
+        assert!(validate_gpio_offset(511).is_ok());
+        assert!(validate_gpio_offset(512).is_err());
+        assert!(validate_gpio_value(0).is_ok());
+        assert!(validate_gpio_value(1).is_ok());
+        assert!(validate_gpio_value(2).is_err());
+        assert!(validate_pulse_ms(10).is_ok());
+        assert!(validate_pulse_ms(500).is_ok());
+        assert!(validate_pulse_ms(5000).is_ok());
+        assert!(validate_pulse_ms(5).is_err());
+        assert!(validate_pulse_ms(6000).is_err());
+        assert!(validate_pwm_params(0, 0, 25_000, 50).is_ok());
+        assert!(validate_pwm_params(0, 0, 0, 50).is_err());
+        assert!(validate_pwm_params(0, 0, 1000, 101).is_err());
+        assert!(validate_pwm_params(16, 0, 1000, 50).is_err());
+        assert!(validate_i2c_bus(1).is_ok());
+        assert!(validate_i2c_bus(32).is_err());
     }
 }

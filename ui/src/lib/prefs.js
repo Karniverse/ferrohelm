@@ -39,6 +39,8 @@ export const DEFAULT_MODULE_CATEGORIES = {
   alerts: 'Observe',
   services: 'System',
   storage: 'System',
+  'disk-usage': 'System',
+  gpio: 'System',
   network: 'System',
   firewall: 'System',
   users: 'System',
@@ -65,8 +67,10 @@ export const MODULE_ICONS = {
   backups: 'M21 8v13H3V8M1 3h22v5H1zM10 12h4',
   containers: 'M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16zM3.3 7 12 12l8.7-5M12 22V12',
   databases: 'M12 3c-4.97 0-9 1.34-9 3v12c0 1.66 4.03 3 9 3s9-1.34 9-3V6c0-1.66-4.03-3-9-3zM3 6c0 1.66 4.03 3 9 3s9-1.34 9-3M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3',
+  'disk-usage': 'M3 3h18v18H3zM3 12h18M12 3v9M14 12v9',
   dns: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM2 12h20M12 2a14 14 0 0 1 0 20',
   firewall: 'M12 2 4 5v6c0 5.25 3.4 9.74 8 11 4.6-1.26 8-5.75 8-11V5l-8-3zM8 11h8M12 8v8',
+  gpio: 'M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3M6 6h12v12H6zM10 10h4v4h-4z',
   mail: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm18 2-10 7L2 6',
   'metrics-history': 'M3 3v18h18M7 14l4-4 4 3 5-6',
   network: 'M9 3h6v4H9zM3 17h6v4H3zM15 17h6v4h-6zM12 7v5M6 17v-5h12v5',
@@ -121,7 +125,7 @@ export function applyUiPrefs(input = {}) {
   root.dataset.density = p.density === 'compact' ? 'compact' : 'comfortable';
   root.dataset.radius = ['sharp', 'rounded'].includes(p.corner_radius) ? p.corner_radius : 'default';
   root.dataset.motion = p.reduce_motion ? 'reduced' : 'full';
-  root.dataset.font = ['sm', 'md', 'lg', 'xl'].includes(p.font_size) ? p.font_size : 'md';
+  root.dataset.font = ['sm', 'md', 'lg', 'xl', '2xl', '3xl'].includes(p.font_size) ? p.font_size : 'md';
   try {
     localStorage.setItem('fh-theme', p.theme);
     localStorage.setItem('fh-ui-prefs', JSON.stringify(p));

@@ -1,0 +1,16 @@
+{
+  "id": "gpio",
+  "name": "GPIO & Hardware",
+  "version": "0.1.0",
+  "description": "Linux SBC GPIO control (persistent latching, pulse, labels, pinouts), hardware PWM, edge watch, I2C scanner, and thermal fan rules (0 MB idle).",
+  "protocol_version": 1,
+  "tier": "external",
+  "os": ["linux"],
+  "arch": ["x86_64", "aarch64"],
+  "capabilities": [
+    { "kind": "sys_privileged" },
+    { "kind": "fs_write", "path": "state/" }
+  ],
+  "idle_timeout_secs": 60,
+  "ui_entry": "ui.js"
+}

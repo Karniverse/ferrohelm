@@ -39,8 +39,8 @@ const DOC_PAGES = [
   {
     key: 'modules',
     title: 'Module Catalog',
-    sidebarTitle: 'Modules (28)',
-    description: 'Complete reference of all 7 built-in modules and 21 signed downloadable modules.',
+    sidebarTitle: 'Modules (30)',
+    description: 'Complete reference of all 7 built-in modules and 23 signed downloadable modules.',
     source: 'docs/MODULES.md',
     url: '/docs/modules/',
     out: 'docs/modules/index.html',
@@ -595,9 +595,9 @@ function buildLandingPage() {
           <div class="metric-sub">0 MB idle w/ <code>systemd</code> socket activation</div>
         </div>
         <div class="metric-card">
-          <div class="metric-val accent">7 + 21</div>
+          <div class="metric-val accent">7 + 23</div>
           <div class="metric-label">Modular architecture</div>
-          <div class="metric-sub">7 built-in + 21 signed on-demand modules</div>
+          <div class="metric-sub">7 built-in + 23 signed on-demand modules</div>
         </div>
         <div class="metric-card">
           <div class="metric-val">0 MB</div>
@@ -679,9 +679,9 @@ function buildLandingPage() {
             <img src="/assets/screenshots/04-specs.png" alt="System Specs hardware inventory" loading="lazy" width="1280" height="800" />
             <div class="shot-cap"><strong>System Specs</strong><span>Hardware inventory</span></div>
           </button>
-          <button class="shot-card" type="button" data-lightbox-src="/assets/screenshots/05-modules-light.png" data-lightbox-cap="Modules &amp; Light Theme — 21 signed downloadable modules">
+          <button class="shot-card" type="button" data-lightbox-src="/assets/screenshots/05-modules-light.png" data-lightbox-cap="Modules &amp; Light Theme — 23 signed downloadable modules">
             <img src="/assets/screenshots/05-modules-light.png" alt="Modules catalog in light theme" loading="lazy" width="1280" height="800" />
-            <div class="shot-cap"><strong>Modules (Light Theme)</strong><span>21 signed bundles</span></div>
+            <div class="shot-cap"><strong>Modules (Light Theme)</strong><span>23 signed bundles</span></div>
           </button>
         </div>
       </section>
@@ -724,7 +724,7 @@ function buildLandingPage() {
 
   return pageShell({
     title: 'FerroHelm — Ultra-Light Modular Server Dashboard',
-    description: 'Cross-platform (Linux + Windows) modular server dashboard in Rust & Svelte 5. 1.6–1.8 MB static binary, 0–5.3 MB idle RAM, 7 core + 21 signed downloadable modules.',
+    description: 'Cross-platform (Linux + Windows) modular server dashboard in Rust & Svelte 5. 1.6–1.8 MB static binary, 0–5.3 MB idle RAM, 7 core + 23 signed downloadable modules.',
     activeNav: 'home',
     canonicalPath: '/',
     extraMeta: `<script type="application/ld+json">${jsonLd}</script>`,
@@ -857,7 +857,7 @@ const MODULE_GROUPS = [
   {
     title: 'Core OS Administration',
     sub: 'System services, disks, networking, firewall, users, packages, timers & power.',
-    ids: ['services', 'storage', 'network', 'firewall', 'users', 'packages', 'scheduler', 'power'],
+    ids: ['services', 'storage', 'disk-usage', 'gpio', 'network', 'firewall', 'users', 'packages', 'scheduler', 'power'],
   },
   {
     title: 'Server & Self-Hosting Stack',
@@ -1164,14 +1164,14 @@ function main() {
       title: 'FerroHelm Overview & Quick Install',
       section: 'Landing',
       url: '/',
-      text: 'Ultra-lightweight modular server dashboard in Rust and Svelte 5. 1.6-1.8 MB static musl binary, 0-5.3 MB idle RAM, 7 core and 21 signed downloadable modules. One-liner Linux installer.',
+      text: 'Ultra-lightweight modular server dashboard in Rust and Svelte 5. 1.6-1.8 MB static musl binary, 0-5.3 MB idle RAM, 7 core and 23 signed downloadable modules. One-liner Linux installer.',
     },
     {
       page: 'Downloads',
       title: 'Direct Binary Downloads & Standalone Modules',
       section: 'Downloads',
       url: '/downloads/',
-      text: 'Direct downloads for Linux x86_64 static musl tar.gz, Linux aarch64 ARM64 musl tar.gz, Windows x86_64 zip, SHA256SUMS.txt, ferrohelm-official.pub, index-linux-x86_64.json, and all 21 categorized standalone .tar.gz module bundles.',
+      text: 'Direct downloads for Linux x86_64 static musl tar.gz, Linux aarch64 ARM64 musl tar.gz, Windows x86_64 zip, SHA256SUMS.txt, ferrohelm-official.pub, index-linux-x86_64.json, and all 23 categorized standalone .tar.gz module bundles.',
     },
   ];
 
@@ -1224,7 +1224,7 @@ function main() {
   }).join('\n\n');
   writeOut('llms.txt', `# FerroHelm
 
-> Ultra-lightweight, cross-platform (Linux + Windows) modular server dashboard built in Rust and Svelte 5. 1.6-1.8 MB static musl binary, 0 MB idle RSS with systemd socket activation, and 21 Ed25519-signed on-demand external modules.
+> Ultra-lightweight, cross-platform (Linux + Windows) modular server dashboard built in Rust and Svelte 5. 1.6-1.8 MB static musl binary, 0 MB idle RSS with systemd socket activation, and 23 Ed25519-signed on-demand external modules.
 
 - Website: ${SITE_URL}/
 - Downloads & module catalog: ${SITE_URL}/downloads/
@@ -1237,7 +1237,7 @@ function main() {
 
 - [Overview & Quick Install](${SITE_URL}/readme/): Benchmarks, install flags, release signing, and cross-compilation.
 - [Architecture Spec](${SITE_URL}/docs/architecture/): Two-tier module runtime, IPC framing, privilege separation, and security model.
-- [Module Catalog](${SITE_URL}/docs/modules/): All 7 built-in modules and 21 external downloadable modules.
+- [Module Catalog](${SITE_URL}/docs/modules/): All 7 built-in modules and 23 external downloadable modules.
 - [Downloads](${SITE_URL}/downloads/): Direct binary archives (\`linux-x86_64\`, \`linux-aarch64\`, \`windows-x86_64\`), \`SHA256SUMS.txt\`, and standalone \`.tar.gz\` modules.
 
 ## Static Marketplace Indexes

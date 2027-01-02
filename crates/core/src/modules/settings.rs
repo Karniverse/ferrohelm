@@ -50,6 +50,9 @@ fn default_temp_unit() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_session_idle_mins() -> u16 {
+    30
+}
 fn default_chart_points() -> u16 {
     60
 }
@@ -96,6 +99,8 @@ pub struct AppSettings {
     pub clock_24h: bool,
     #[serde(default = "default_chart_points")]
     pub chart_points: u16,
+    #[serde(default = "default_session_idle_mins")]
+    pub session_idle_mins: u16,
     #[serde(default = "default_view")]
     pub default_view: String,
     #[serde(default)]
@@ -146,6 +151,7 @@ impl Default for AppSettings {
             temp_unit: default_temp_unit(),
             clock_24h: true,
             chart_points: 60,
+            session_idle_mins: default_session_idle_mins(),
             default_view: default_view(),
             sidebar_compact: false,
             sidebar_grouping: default_sidebar_grouping(),
@@ -223,8 +229,8 @@ impl AppSettings {
         ) {
             return Err("invalid accent_color".into());
         }
-        if !matches!(self.font_size.as_str(), "sm" | "md" | "lg" | "xl") {
-            return Err("font_size must be 'sm', 'md', 'lg', or 'xl'".into());
+        if !matches!(self.font_size.as_str(), "sm" | "md" | "lg" | "xl" | "2xl" | "3xl") {
+            return Err("font_size must be 'sm', 'md', 'lg', 'xl', '2xl', or '3xl'".into());
         }
         if !matches!(self.density.as_str(), "comfortable" | "compact") {
             return Err("density must be 'comfortable' or 'compact'".into());
@@ -237,6 +243,9 @@ impl AppSettings {
         }
         if !matches!(self.chart_points, 30 | 60 | 120) {
             return Err("chart_points must be 30, 60, or 120".into());
+        }
+        if self.session_idle_mins > 720 {
+            return Err("session_idle_mins must be 0..=720".into());
         }
         if !matches!(
             self.default_view.as_str(),
@@ -392,6 +401,9 @@ mod tests {
         s.chart_points = 45;
         assert!(s.validate().is_err());
         s.chart_points = 120;
+        s.session_idle_mins = 999;
+        assert!(s.validate().is_err());
+        s.session_idle_mins = 30;
         s.module_categories.insert("services".into(), "System".into());
         assert!(s.validate().is_ok());
         s.module_categories.insert("../evil".into(), "System".into());

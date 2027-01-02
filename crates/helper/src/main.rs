@@ -7,14 +7,18 @@
 use ferrohelm_sdk::helper::DEFAULT_HELPER_SOCKET;
 #[cfg(unix)]
 use ferrohelm_sdk::helper::{
-    ConfigValidator, CronTarget, FirewallDirection, FirewallOp, FirewallProto, FirewallRuleAction,
-    HelperOp, MAX_CONFIG_BYTES, MailQueueVerb, PackageJobKind, PowerVerb, USER_FS_CHUNK_BYTES,
-    UserFsOp, VmVerb, b64_decode, b64_encode, is_sensitive_key_path, validate_config_path,
-    validate_cron_d_name, validate_cron_user, validate_editable_unit_name,
-    validate_firewall_comment, validate_firewall_from, validate_firewall_port, validate_governor,
-    validate_os_user, validate_package_name, validate_queue_id, validate_release_tag,
-    validate_signal_pid, validate_sysctl, validate_unit_name, validate_user_fs_path,
-    validate_vm_name,
+    ConfigValidator, CronTarget, DiskFsType, DiskOp, FirewallDirection, FirewallOp, FirewallProto,
+    FirewallRuleAction, GpioOp, HelperOp, MAX_CONFIG_BYTES, MailQueueVerb, PackageJobKind,
+    PowerVerb, SmartSelfTestKind, USER_FS_CHUNK_BYTES, UserFsOp, VmVerb, b64_decode, b64_encode,
+    is_protected_mount_point, is_sensitive_key_path, split_partition_device, validate_block_device,
+    validate_config_path, validate_cron_d_name, validate_cron_user, validate_editable_unit_name,
+    validate_firewall_comment, validate_firewall_from, validate_firewall_port, validate_fs_label,
+    validate_fstab_fs_type, validate_fstab_options, validate_fstab_uuid, validate_gpio_chip,
+    validate_gpio_offset, validate_gpio_value, validate_governor, validate_i2c_bus,
+    validate_mount_target, validate_os_user, validate_package_name, validate_pulse_ms,
+    validate_pwm_params, validate_queue_id, validate_release_tag, validate_signal_pid,
+    validate_sysctl, validate_unit_name, validate_user_fs_path, validate_vm_name,
+    validate_whole_disk_device,
 };
 #[cfg(unix)]
 use std::collections::VecDeque;
@@ -26,7 +30,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(unix)]
 use ferrohelm_sdk::rpc::{RpcError, RpcRequest, RpcResponse, decode_frame, encode_frame};
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 use serde_json::json;
 #[cfg(unix)]
 use std::io::Write;
@@ -132,6 +136,93 @@ fn find_bin(name: &str) -> String {
 }
 
 #[cfg(unix)]
+fn validate_kdl_balanced(content: &str) -> Result<(), String> {
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    let mut line = 1usize;
+    let mut depth = 0i32;
+    let mut open_line = 1usize;
+    let mut in_str = false;
+    let mut in_line_comment = false;
+    let mut block_comment = 0i32;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            line += 1;
+            in_line_comment = false;
+            i += 1;
+            continue;
+        }
+        if in_line_comment {
+            i += 1;
+            continue;
+        }
+        if block_comment > 0 {
+            if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+                block_comment += 1;
+                i += 2;
+                continue;
+            }
+            if b == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+                block_comment -= 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                if bytes[i + 1] == b'\n' {
+                    line += 1;
+                }
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            in_line_comment = true;
+            i += 2;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            block_comment = 1;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+        } else if b == b'{' {
+            if depth == 0 {
+                open_line = line;
+            }
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth < 0 {
+                return Err(format!("KDL syntax error: unexpected '}}' at line {line}"));
+            }
+        }
+        i += 1;
+    }
+    if in_str {
+        return Err("KDL syntax error: unclosed double-quoted string".into());
+    }
+    if block_comment > 0 {
+        return Err("KDL syntax error: unclosed block comment /* ... */".into());
+    }
+    if depth != 0 {
+        return Err(format!("KDL syntax error: unclosed '{{' opened at line {open_line}"));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
 fn run_validator(v: ConfigValidator, path: &Path) -> Result<(), String> {
     let out = match v {
         ConfigValidator::NginxTest => Command::new(find_bin("nginx")).arg("-t").output(),
@@ -152,7 +243,23 @@ fn run_validator(v: ConfigValidator, path: &Path) -> Result<(), String> {
                     b
                 }
             };
-            Command::new(bin).args(["validate", "-c"]).arg(path).output()
+            let res = Command::new(bin).args(["validate", "-c"]).arg(path).output();
+            if let Ok(ref o) = res {
+                if !o.status.success() {
+                    let msg = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                    // Ferron 2.x (e.g. 2.8.1) lacks the `validate` subcommand (added in Ferron 3).
+                    if msg.contains("unrecognized subcommand") {
+                        let content = std::fs::read_to_string(path)
+                            .map_err(|e| format!("failed to read config for KDL check: {e}"))?;
+                        return validate_kdl_balanced(&content);
+                    }
+                }
+            }
+            res
         }
         ConfigValidator::CaddyValidate => Command::new(find_bin("caddy"))
             .args(["validate", "--config"])
@@ -511,7 +618,1441 @@ fn dispatch(op: HelperOp, peer_pid: u32) -> Result<serde_json::Value, String> {
         HelperOp::CronRead { target } => run_cron_read(target),
         HelperOp::CronWrite { target, content } => run_cron_write(target, &content),
         HelperOp::SelfUpdate { tag } => run_self_update(&tag),
+        HelperOp::DiskOp { action } => run_disk_op(action),
+        HelperOp::GpioOp { action } => run_gpio_op(action),
     }
+}
+
+#[cfg(unix)]
+struct HeldGpioLine {
+    fd: std::os::unix::io::RawFd,
+    value: u8,
+    active_low: bool,
+}
+
+#[cfg(unix)]
+impl Drop for HeldGpioLine {
+    fn drop(&mut self) {
+        if self.fd >= 0 {
+            unsafe { libc::close(self.fd) };
+            self.fd = -1;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn gpio_hold_store() -> &'static Mutex<std::collections::BTreeMap<(String, u32), HeldGpioLine>> {
+    static STORE: OnceLock<Mutex<std::collections::BTreeMap<(String, u32), HeldGpioLine>>> =
+        OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(std::collections::BTreeMap::new()))
+}
+
+#[cfg(unix)]
+fn gpio_has_held_lines() -> bool {
+    gpio_hold_store()
+        .lock()
+        .map(|g| !g.is_empty())
+        .unwrap_or(false)
+}
+
+// Pure-Rust Linux GPIO character device v1 UAPI (kernel >= 4.8, zero external libs).
+#[cfg(target_os = "linux")]
+mod gpio_uapi {
+    pub const GPIO_GET_CHIPINFO_IOCTL: u32 = 0x8044_B401;
+    pub const GPIO_GET_LINEINFO_IOCTL: u32 = 0xC048_B402;
+    pub const GPIO_GET_LINEHANDLE_IOCTL: u32 = 0xC16C_B403;
+    pub const GPIO_GET_LINEEVENT_IOCTL: u32 = 0xC030_B404;
+    pub const GPIOHANDLE_GET_LINE_VALUES_IOCTL: u32 = 0xC040_B408;
+    pub const GPIOHANDLE_SET_LINE_VALUES_IOCTL: u32 = 0xC040_B409;
+
+    pub const GPIOLINE_FLAG_KERNEL: u32 = 1 << 0;
+    pub const GPIOLINE_FLAG_IS_OUT: u32 = 1 << 1;
+    pub const GPIOLINE_FLAG_ACTIVE_LOW: u32 = 1 << 2;
+
+    pub const GPIOHANDLE_REQUEST_INPUT: u32 = 1 << 0;
+    pub const GPIOHANDLE_REQUEST_OUTPUT: u32 = 1 << 1;
+    pub const GPIOHANDLE_REQUEST_ACTIVE_LOW: u32 = 1 << 2;
+
+    pub const GPIOEVENT_REQUEST_BOTH_EDGES: u32 = 0x3;
+    pub const GPIOEVENT_EVENT_RISING_EDGE: u32 = 0x1;
+    pub const GPIOEVENT_EVENT_FALLING_EDGE: u32 = 0x2;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GpioChipInfo {
+        pub name: [u8; 32],
+        pub label: [u8; 32],
+        pub lines: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GpioLineInfo {
+        pub line_offset: u32,
+        pub flags: u32,
+        pub name: [u8; 32],
+        pub consumer: [u8; 32],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GpioHandleRequest {
+        pub lineoffsets: [u32; 64],
+        pub flags: u32,
+        pub default_values: [u8; 64],
+        pub consumer_label: [u8; 32],
+        pub lines: u32,
+        pub fd: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GpioHandleData {
+        pub values: [u8; 64],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GpioEventRequest {
+        pub lineoffset: u32,
+        pub handleflags: u32,
+        pub eventflags: u32,
+        pub consumer_label: [u8; 32],
+        pub fd: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct GpioEventData {
+        pub timestamp: u64,
+        pub id: u32,
+        pub _pad: u32,
+    }
+
+    pub fn c_bytes_to_str(bytes: &[u8]) -> String {
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        String::from_utf8_lossy(&bytes[..end]).trim().to_string()
+    }
+
+    pub fn ferrohelm_consumer_label() -> [u8; 32] {
+        let mut buf = [0u8; 32];
+        let src = b"ferrohelm";
+        buf[..src.len()].copy_from_slice(src);
+        buf
+    }
+}
+
+#[cfg(any(unix, test))]
+fn known_i2c_hint(addr: u8) -> &'static str {
+    match addr {
+        0x20..=0x27 => "PCF8574 I/O / LCD / MCP23017",
+        0x38 => "AHT10/AHT20 Temp/Humidity",
+        0x3c | 0x3d => "SSD1306/SH1106 OLED",
+        0x40 => "INA219 / PCA9685 / HTU21D",
+        0x44 | 0x45 => "SHT30/SHT31 Temp/Humidity",
+        0x48..=0x4b => "ADS1115 ADC / TMP102 / LM75",
+        0x50..=0x57 => "AT24Cxx EEPROM",
+        0x5a => "MLX90614 / MPR121",
+        0x68 => "DS3231 RTC / MPU6050 IMU",
+        0x69 => "MPU6050 / ICM20948",
+        0x76 | 0x77 => "BME280 / BMP280 / BMP180",
+        _ => "",
+    }
+}
+
+#[cfg(any(unix, test))]
+fn parse_i2cdetect_output(raw: &str) -> Vec<serde_json::Value> {
+    let mut found = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some((_row, rest)) = trimmed.split_once(':') else { continue };
+        for tok in rest.split_whitespace() {
+            if tok == "--" || tok == "UU" {
+                continue;
+            }
+            if tok.len() == 2 && tok.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if let Ok(addr) = u8::from_str_radix(tok, 16) {
+                    let hint = known_i2c_hint(addr);
+                    found.push(json!({
+                        "addr": format!("0x{addr:02x}"),
+                        "addr_num": addr,
+                        "hint": hint,
+                    }));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn open_gpio_chip_fd(chip: &str) -> Result<std::fs::File, String> {
+    validate_gpio_chip(chip)?;
+    let path = format!("/dev/{chip}");
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("failed to open {path}: {e}"))
+}
+
+#[cfg(target_os = "linux")]
+fn read_gpio_line_info(chip_fd: std::os::unix::io::RawFd, offset: u32) -> Result<gpio_uapi::GpioLineInfo, String> {
+    let mut info = gpio_uapi::GpioLineInfo {
+        line_offset: offset,
+        flags: 0,
+        name: [0; 32],
+        consumer: [0; 32],
+    };
+    let rc = unsafe {
+        libc::ioctl(chip_fd, gpio_uapi::GPIO_GET_LINEINFO_IOCTL as _, &mut info)
+    };
+    if rc < 0 {
+        return Err(format!("GPIO_GET_LINEINFO failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok(info)
+}
+
+#[cfg(target_os = "linux")]
+fn read_gpio_line_value_once(chip: &str, offset: u32) -> Result<u8, String> {
+    use std::os::unix::io::AsRawFd;
+    validate_gpio_chip(chip)?;
+    validate_gpio_offset(offset)?;
+    // Return latched value if we already hold this output line.
+    if let Ok(guard) = gpio_hold_store().lock() {
+        if let Some(held) = guard.get(&(chip.to_string(), offset)) {
+            return Ok(held.value);
+        }
+    }
+    let chip_file = open_gpio_chip_fd(chip)?;
+    let mut req = gpio_uapi::GpioHandleRequest {
+        lineoffsets: [0; 64],
+        flags: gpio_uapi::GPIOHANDLE_REQUEST_INPUT,
+        default_values: [0; 64],
+        consumer_label: gpio_uapi::ferrohelm_consumer_label(),
+        lines: 1,
+        fd: -1,
+    };
+    req.lineoffsets[0] = offset;
+    let rc = unsafe {
+        libc::ioctl(chip_file.as_raw_fd(), gpio_uapi::GPIO_GET_LINEHANDLE_IOCTL as _, &mut req)
+    };
+    if rc < 0 || req.fd < 0 {
+        return Err(format!("cannot read {chip}:{offset}: {}", std::io::Error::last_os_error()));
+    }
+    let line_fd = req.fd;
+    let mut data = gpio_uapi::GpioHandleData { values: [0; 64] };
+    let r2 = unsafe {
+        libc::ioctl(line_fd, gpio_uapi::GPIOHANDLE_GET_LINE_VALUES_IOCTL as _, &mut data)
+    };
+    let err = if r2 < 0 { Some(std::io::Error::last_os_error()) } else { None };
+    unsafe { libc::close(line_fd) };
+    if let Some(e) = err {
+        return Err(format!("GPIOHANDLE_GET_LINE_VALUES failed: {e}"));
+    }
+    Ok(if data.values[0] != 0 { 1 } else { 0 })
+}
+
+#[cfg(target_os = "linux")]
+fn set_held_gpio_output(chip: &str, offset: u32, value: u8, active_low: bool) -> Result<u8, String> {
+    use std::os::unix::io::AsRawFd;
+    validate_gpio_chip(chip)?;
+    validate_gpio_offset(offset)?;
+    validate_gpio_value(value)?;
+
+    let key = (chip.to_string(), offset);
+    let mut guard = gpio_hold_store().lock().map_err(|_| "gpio store lock error")?;
+
+    // If already held by us with same polarity, just update value in place.
+    if let Some(held) = guard.get_mut(&key) {
+        if held.active_low == active_low && held.fd >= 0 {
+            let mut data = gpio_uapi::GpioHandleData { values: [0; 64] };
+            data.values[0] = value;
+            let rc = unsafe {
+                libc::ioctl(held.fd, gpio_uapi::GPIOHANDLE_SET_LINE_VALUES_IOCTL as _, &mut data)
+            };
+            if rc < 0 {
+                return Err(format!("failed to update {chip}:{offset}: {}", std::io::Error::last_os_error()));
+            }
+            held.value = value;
+            return Ok(value);
+        }
+    }
+    // Release old handle first if changing active_low.
+    guard.remove(&key);
+
+    let chip_file = open_gpio_chip_fd(chip)?;
+    let info = read_gpio_line_info(chip_file.as_raw_fd(), offset)?;
+    if (info.flags & gpio_uapi::GPIOLINE_FLAG_KERNEL) != 0 {
+        let cons = gpio_uapi::c_bytes_to_str(&info.consumer);
+        if cons != "ferrohelm" {
+            return Err(format!(
+                "refusing to drive {chip}:{offset}: pin is locked by kernel/consumer '{}'",
+                if cons.is_empty() { "kernel" } else { &cons }
+            ));
+        }
+    }
+
+    let mut req = gpio_uapi::GpioHandleRequest {
+        lineoffsets: [0; 64],
+        flags: gpio_uapi::GPIOHANDLE_REQUEST_OUTPUT
+            | if active_low { gpio_uapi::GPIOHANDLE_REQUEST_ACTIVE_LOW } else { 0 },
+        default_values: [0; 64],
+        consumer_label: gpio_uapi::ferrohelm_consumer_label(),
+        lines: 1,
+        fd: -1,
+    };
+    req.lineoffsets[0] = offset;
+    req.default_values[0] = value;
+    let rc = unsafe {
+        libc::ioctl(chip_file.as_raw_fd(), gpio_uapi::GPIO_GET_LINEHANDLE_IOCTL as _, &mut req)
+    };
+    if rc < 0 || req.fd < 0 {
+        return Err(format!("failed to claim {chip}:{offset} as output: {}", std::io::Error::last_os_error()));
+    }
+    guard.insert(key, HeldGpioLine { fd: req.fd, value, active_low });
+    Ok(value)
+}
+
+#[cfg(unix)]
+fn read_sysfs_thermals() -> Vec<serde_json::Value> {
+    let mut zones = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/class/thermal") else { return zones };
+    let mut names: Vec<_> = rd
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("thermal_zone"))
+        .collect();
+    names.sort_by_key(|e| e.file_name());
+    for ent in names {
+        let p = ent.path();
+        let ztype = std::fs::read_to_string(p.join("type"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|_| ent.file_name().to_string_lossy().into_owned());
+        if let Ok(raw) = std::fs::read_to_string(p.join("temp")) {
+            if let Ok(mdeg) = raw.trim().parse::<i64>() {
+                if mdeg > -40_000 && mdeg < 150_000 {
+                    zones.push(json!({
+                        "zone": ent.file_name().to_string_lossy(),
+                        "type": ztype,
+                        "temp_c": ((mdeg as f64) / 100.0).round() / 10.0,
+                    }));
+                }
+            }
+        }
+    }
+    zones
+}
+
+#[cfg(unix)]
+fn list_pwm_channels() -> serde_json::Value {
+    let mut chips = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/sys/class/pwm") else {
+        return json!({ "ok": true, "available": false, "chips": [] });
+    };
+    let mut entries: Vec<_> = rd
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("pwmchip"))
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    for ent in entries {
+        let name = ent.file_name().to_string_lossy().into_owned();
+        let Ok(chip_idx) = name.trim_start_matches("pwmchip").parse::<u32>() else { continue };
+        let base = ent.path();
+        let npwm = std::fs::read_to_string(base.join("npwm"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let mut channels = Vec::new();
+        for ch in 0..npwm.min(16) {
+            let ch_dir = base.join(format!("pwm{ch}"));
+            if ch_dir.is_dir() {
+                let period_ns = std::fs::read_to_string(ch_dir.join("period")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+                let duty_ns = std::fs::read_to_string(ch_dir.join("duty_cycle")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+                let enabled = std::fs::read_to_string(ch_dir.join("enable")).ok().map(|s| s.trim() == "1").unwrap_or(false);
+                let polarity = std::fs::read_to_string(ch_dir.join("polarity")).ok().map(|s| s.trim().to_string()).unwrap_or_default();
+                let freq_hz = if period_ns > 0 { 1_000_000_000u64 / period_ns } else { 0 };
+                let duty_pct = if period_ns > 0 { ((duty_ns * 100) / period_ns).min(100) } else { 0 };
+                channels.push(json!({
+                    "channel": ch,
+                    "exported": true,
+                    "enabled": enabled,
+                    "period_ns": period_ns,
+                    "duty_cycle_ns": duty_ns,
+                    "freq_hz": freq_hz,
+                    "duty_pct": duty_pct,
+                    "polarity": polarity,
+                }));
+            } else {
+                channels.push(json!({
+                    "channel": ch,
+                    "exported": false,
+                    "enabled": false,
+                    "freq_hz": 1000,
+                    "duty_pct": 0,
+                }));
+            }
+        }
+        chips.push(json!({ "chip": chip_idx, "name": name, "npwm": npwm, "channels": channels }));
+    }
+    json!({ "ok": true, "available": !chips.is_empty(), "chips": chips })
+}
+
+#[cfg(unix)]
+fn run_gpio_op(action: GpioOp) -> Result<serde_json::Value, String> {
+    match action {
+        GpioOp::ListChips => {
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Ok(json!({ "ok": true, "available": false, "chips": [], "held": [], "note": "GPIO character devices require Linux." }));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::io::AsRawFd;
+                let held_snapshot: std::collections::BTreeMap<(String, u32), (u8, bool)> = gpio_hold_store()
+                    .lock()
+                    .map(|g| g.iter().map(|(k, v)| (k.clone(), (v.value, v.active_low))).collect())
+                    .unwrap_or_default();
+
+                let mut chip_names = Vec::new();
+                if let Ok(rd) = std::fs::read_dir("/dev") {
+                    for ent in rd.flatten() {
+                        let name = ent.file_name().to_string_lossy().into_owned();
+                        if validate_gpio_chip(&name).is_ok() {
+                            chip_names.push(name);
+                        }
+                    }
+                }
+                chip_names.sort_by_key(|n| validate_gpio_chip(n).unwrap_or(99));
+
+                let mut chips = Vec::new();
+                for name in chip_names {
+                    let Ok(file) = open_gpio_chip_fd(&name) else { continue };
+                    let mut cinfo = gpio_uapi::GpioChipInfo { name: [0; 32], label: [0; 32], lines: 0 };
+                    let rc = unsafe {
+                        libc::ioctl(file.as_raw_fd(), gpio_uapi::GPIO_GET_CHIPINFO_IOCTL as _, &mut cinfo)
+                    };
+                    if rc < 0 { continue; }
+                    let num_lines = cinfo.lines.min(512);
+                    let mut lines = Vec::with_capacity(num_lines as usize);
+                    for offset in 0..num_lines {
+                        let Ok(li) = read_gpio_line_info(file.as_raw_fd(), offset) else { continue };
+                        let used = (li.flags & gpio_uapi::GPIOLINE_FLAG_KERNEL) != 0;
+                        let is_out = (li.flags & gpio_uapi::GPIOLINE_FLAG_IS_OUT) != 0;
+                        let active_low = (li.flags & gpio_uapi::GPIOLINE_FLAG_ACTIVE_LOW) != 0;
+                        let consumer = gpio_uapi::c_bytes_to_str(&li.consumer);
+                        let held_entry = held_snapshot.get(&(name.clone(), offset));
+                        let held_by_us = held_entry.is_some();
+                        let locked = used && !held_by_us;
+                        lines.push(json!({
+                            "offset": offset,
+                            "name": gpio_uapi::c_bytes_to_str(&li.name),
+                            "consumer": consumer,
+                            "used": used,
+                            "locked": locked,
+                            "held_by_us": held_by_us,
+                            "held_value": held_entry.map(|x| x.0),
+                            "direction": if is_out { "out" } else { "in" },
+                            "active_low": held_entry.map(|x| x.1).unwrap_or(active_low),
+                        }));
+                    }
+                    chips.push(json!({
+                        "chip": name,
+                        "label": gpio_uapi::c_bytes_to_str(&cinfo.label),
+                        "lines_count": num_lines,
+                        "lines": lines,
+                    }));
+                }
+
+                let held_list: Vec<serde_json::Value> = held_snapshot
+                    .into_iter()
+                    .map(|((chip, offset), (value, active_low))| {
+                        json!({ "chip": chip, "offset": offset, "value": value, "active_low": active_low })
+                    })
+                    .collect();
+
+                let note = if chips.is_empty() {
+                    "No /dev/gpiochip* controllers detected on this host."
+                } else {
+                    ""
+                };
+                Ok(json!({
+                    "ok": true,
+                    "available": !chips.is_empty(),
+                    "chips": chips,
+                    "held": held_list,
+                    "note": note,
+                }))
+            }
+        }
+        GpioOp::ReadLine { chip, offset } => {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (chip, offset);
+                return Err("GPIO is Linux-only".into());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let val = read_gpio_line_value_once(&chip, offset)?;
+                Ok(json!({ "ok": true, "chip": chip, "offset": offset, "value": val }))
+            }
+        }
+        GpioOp::SetOutput { chip, offset, value, active_low } => {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (chip, offset, value, active_low);
+                return Err("GPIO is Linux-only".into());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let v = set_held_gpio_output(&chip, offset, value, active_low)?;
+                Ok(json!({ "ok": true, "chip": chip, "offset": offset, "value": v, "active_low": active_low, "held": true }))
+            }
+        }
+        GpioOp::PulseOutput { chip, offset, value, duration_ms, active_low } => {
+            validate_pulse_ms(duration_ms)?;
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (chip, offset, value, active_low);
+                return Err("GPIO is Linux-only".into());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let v = set_held_gpio_output(&chip, offset, value, active_low)?;
+                std::thread::sleep(Duration::from_millis(duration_ms as u64));
+                let rest = if v == 1 { 0 } else { 1 };
+                let _ = set_held_gpio_output(&chip, offset, rest, active_low)?;
+                Ok(json!({ "ok": true, "chip": chip, "offset": offset, "pulsed_to": v, "rest_value": rest, "duration_ms": duration_ms }))
+            }
+        }
+        GpioOp::ReleaseLine { chip, offset } => {
+            validate_gpio_chip(&chip)?;
+            validate_gpio_offset(offset)?;
+            let removed = gpio_hold_store()
+                .lock()
+                .map_err(|_| "gpio store lock error")?
+                .remove(&(chip.clone(), offset))
+                .is_some();
+            Ok(json!({ "ok": true, "chip": chip, "offset": offset, "released": removed }))
+        }
+        GpioOp::ListHeld => {
+            let held: Vec<serde_json::Value> = gpio_hold_store()
+                .lock()
+                .map_err(|_| "gpio store lock error")?
+                .iter()
+                .map(|((chip, offset), h)| json!({ "chip": chip, "offset": offset, "value": h.value, "active_low": h.active_low }))
+                .collect();
+            Ok(json!({ "ok": true, "held": held }))
+        }
+        GpioOp::ReleaseAll => {
+            let mut guard = gpio_hold_store().lock().map_err(|_| "gpio store lock error")?;
+            let count = guard.len();
+            guard.clear();
+            Ok(json!({ "ok": true, "released_count": count }))
+        }
+        GpioOp::ListPwm => Ok(list_pwm_channels()),
+        GpioOp::SetPwm { chip, channel, enabled, freq_hz, duty_pct } => {
+            validate_pwm_params(chip, channel, freq_hz, duty_pct)?;
+            let base = PathBuf::from(format!("/sys/class/pwm/pwmchip{chip}"));
+            if !base.is_dir() {
+                return Err(format!("pwmchip{chip} not found on this host"));
+            }
+            let ch_dir = base.join(format!("pwm{channel}"));
+            if !ch_dir.is_dir() {
+                std::fs::write(base.join("export"), format!("{channel}\n"))
+                    .map_err(|e| format!("failed exporting pwm{channel}: {e}"))?;
+                // Allow kernel udev to create sysfs attributes briefly.
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let period_ns = 1_000_000_000u64 / (freq_hz as u64);
+            let duty_ns = (period_ns.saturating_mul(duty_pct as u64)) / 100;
+            // Disable first before lowering period below old duty_cycle.
+            let _ = std::fs::write(ch_dir.join("enable"), "0\n");
+            let _ = std::fs::write(ch_dir.join("duty_cycle"), "0\n");
+            std::fs::write(ch_dir.join("period"), format!("{period_ns}\n"))
+                .map_err(|e| format!("failed setting PWM period: {e}"))?;
+            std::fs::write(ch_dir.join("duty_cycle"), format!("{duty_ns}\n"))
+                .map_err(|e| format!("failed setting PWM duty_cycle: {e}"))?;
+            std::fs::write(ch_dir.join("enable"), if enabled { "1\n" } else { "0\n" })
+                .map_err(|e| format!("failed setting PWM enable: {e}"))?;
+            Ok(json!({
+                "ok": true,
+                "chip": chip,
+                "channel": channel,
+                "enabled": enabled,
+                "freq_hz": freq_hz,
+                "duty_pct": duty_pct,
+                "period_ns": period_ns,
+                "duty_cycle_ns": duty_ns,
+            }))
+        }
+        GpioOp::PollEdge { chip, offset, timeout_ms } => {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (chip, offset, timeout_ms);
+                return Err("GPIO edge watching is Linux-only".into());
+            }
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::io::AsRawFd;
+                validate_gpio_chip(&chip)?;
+                validate_gpio_offset(offset)?;
+                let tmo = timeout_ms.clamp(100, 3000) as libc::c_int;
+                let chip_file = open_gpio_chip_fd(&chip)?;
+                let info = read_gpio_line_info(chip_file.as_raw_fd(), offset)?;
+                if (info.flags & gpio_uapi::GPIOLINE_FLAG_KERNEL) != 0 {
+                    let cons = gpio_uapi::c_bytes_to_str(&info.consumer);
+                    return Err(format!(
+                        "cannot watch {chip}:{offset}: locked by '{}'",
+                        if cons.is_empty() { "kernel" } else { &cons }
+                    ));
+                }
+                let mut req = gpio_uapi::GpioEventRequest {
+                    lineoffset: offset,
+                    handleflags: gpio_uapi::GPIOHANDLE_REQUEST_INPUT,
+                    eventflags: gpio_uapi::GPIOEVENT_REQUEST_BOTH_EDGES,
+                    consumer_label: gpio_uapi::ferrohelm_consumer_label(),
+                    fd: -1,
+                };
+                let rc = unsafe {
+                    libc::ioctl(chip_file.as_raw_fd(), gpio_uapi::GPIO_GET_LINEEVENT_IOCTL as _, &mut req)
+                };
+                if rc < 0 || req.fd < 0 {
+                    return Err(format!("failed requesting edge watch: {}", std::io::Error::last_os_error()));
+                }
+                let ev_fd = req.fd;
+                let mut pfd = libc::pollfd { fd: ev_fd, events: libc::POLLIN, revents: 0 };
+                let prc = unsafe { libc::poll(&mut pfd, 1, tmo) };
+                let result = if prc > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                    let mut ev = gpio_uapi::GpioEventData { timestamp: 0, id: 0, _pad: 0 };
+                    let n = unsafe {
+                        libc::read(ev_fd, &mut ev as *mut _ as *mut libc::c_void, std::mem::size_of::<gpio_uapi::GpioEventData>())
+                    };
+                    if n == std::mem::size_of::<gpio_uapi::GpioEventData>() as isize {
+                        let edge = match ev.id {
+                            gpio_uapi::GPIOEVENT_EVENT_RISING_EDGE => "rising",
+                            gpio_uapi::GPIOEVENT_EVENT_FALLING_EDGE => "falling",
+                            _ => "unknown",
+                        };
+                        Ok(json!({ "ok": true, "edge": edge, "timestamp_ns": ev.timestamp, "value": if edge == "rising" { 1 } else { 0 } }))
+                    } else {
+                        Ok(json!({ "ok": true, "edge": "none" }))
+                    }
+                } else {
+                    Ok(json!({ "ok": true, "edge": "none" }))
+                };
+                unsafe { libc::close(ev_fd) };
+                result
+            }
+        }
+        GpioOp::ScanI2c => {
+            let mut buses = Vec::new();
+            if let Ok(rd) = std::fs::read_dir("/dev") {
+                for ent in rd.flatten() {
+                    let name = ent.file_name().to_string_lossy().into_owned();
+                    if let Some(num_s) = name.strip_prefix("i2c-") {
+                        if let Ok(num) = num_s.parse::<u32>() {
+                            if validate_i2c_bus(num).is_ok() {
+                                buses.push(num);
+                            }
+                        }
+                    }
+                }
+            }
+            buses.sort_unstable();
+            if buses.is_empty() {
+                return Ok(json!({
+                    "ok": true,
+                    "available": false,
+                    "i2cdetect_installed": Path::new(&find_bin("i2cdetect")).is_file(),
+                    "buses": [],
+                    "note": "No /dev/i2c-* buses detected (enable I2C overlay in boot config if your SBC has one).",
+                }));
+            }
+            let i2c_bin = find_bin("i2cdetect");
+            if !Path::new(&i2c_bin).is_file() {
+                let bus_stubs: Vec<serde_json::Value> = buses.into_iter().map(|b| json!({ "bus": b, "devices": [] })).collect();
+                return Ok(json!({
+                    "ok": true,
+                    "available": true,
+                    "i2cdetect_installed": false,
+                    "install_hint": "sudo apt install i2c-tools",
+                    "buses": bus_stubs,
+                }));
+            }
+            let mut results = Vec::new();
+            for bus in buses {
+                let bus_s = bus.to_string();
+                let out = Command::new(&i2c_bin)
+                    .args(["-y", "-r", &bus_s])
+                    .output();
+                let devices = match out {
+                    Ok(o) if o.status.success() => parse_i2cdetect_output(&String::from_utf8_lossy(&o.stdout)),
+                    _ => Vec::new(),
+                };
+                results.push(json!({ "bus": bus, "devices": devices }));
+            }
+            Ok(json!({
+                "ok": true,
+                "available": true,
+                "i2cdetect_installed": true,
+                "buses": results,
+            }))
+        }
+        GpioOp::ReadThermals => Ok(json!({
+            "ok": true,
+            "zones": read_sysfs_thermals(),
+        })),
+    }
+}
+
+#[cfg(any(unix, test))]
+fn unescape_proc_mount_field(s: &str) -> String {
+    s.replace("\\040", " ")
+        .replace("\\011", "\t")
+        .replace("\\012", "\n")
+        .replace("\\134", "\\")
+}
+
+#[cfg(any(unix, test))]
+fn parse_proc_mounts(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let mut cols = line.split_whitespace();
+        let Some(dev) = cols.next() else { continue };
+        let Some(mp) = cols.next() else { continue };
+        out.push((unescape_proc_mount_field(dev), unescape_proc_mount_field(mp)));
+    }
+    out
+}
+
+#[cfg(any(unix, test))]
+fn parse_proc_swaps(raw: &str) -> Vec<String> {
+    raw.lines()
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+        .collect()
+}
+
+#[cfg(any(unix, test))]
+fn parse_parted_free_output(raw: &str) -> serde_json::Value {
+    let mut pttype = String::new();
+    let mut disk_size_bytes: u64 = 0;
+    let mut model = String::new();
+    let mut segments: Vec<serde_json::Value> = Vec::new();
+
+    for line in raw.lines() {
+        let clean = line.trim().trim_end_matches(';');
+        if clean.is_empty() || clean == "BYT" || clean == "CHS" || clean == "CYL" {
+            continue;
+        }
+        let parts: Vec<&str> = clean.split(':').collect();
+        if parts.len() >= 7 && parts[0].starts_with("/dev/") {
+            disk_size_bytes = parts[1].trim_end_matches('B').parse::<u64>().unwrap_or(0);
+            pttype = parts[5].to_string();
+            model = parts[6].to_string();
+        } else if parts.len() >= 5 {
+            let start_b = parts[1].trim_end_matches('B').parse::<u64>().unwrap_or(0);
+            let end_b = parts[2].trim_end_matches('B').parse::<u64>().unwrap_or(0);
+            let size_b = parts[3].trim_end_matches('B').parse::<u64>().unwrap_or(0);
+            if parts[4] == "free" {
+                if size_b > 0 {
+                    segments.push(json!({
+                        "kind": "free",
+                        "number": null,
+                        "start_bytes": start_b,
+                        "end_bytes": end_b,
+                        "size_bytes": size_b,
+                        "fs": null,
+                        "name": null,
+                        "flags": [],
+                    }));
+                }
+            } else {
+                let num = parts[0].parse::<u32>().ok();
+                let fs = if parts[4].is_empty() { None } else { Some(parts[4]) };
+                let name = parts.get(5).copied().filter(|s| !s.is_empty());
+                let flags: Vec<&str> = parts
+                    .get(6)
+                    .map(|s| s.split(',').map(str::trim).filter(|f| !f.is_empty()).collect())
+                    .unwrap_or_default();
+                segments.push(json!({
+                    "kind": "part",
+                    "number": num,
+                    "start_bytes": start_b,
+                    "end_bytes": end_b,
+                    "size_bytes": size_b,
+                    "fs": fs,
+                    "name": name,
+                    "flags": flags,
+                }));
+            }
+        }
+    }
+
+    json!({
+        "ok": true,
+        "pttype": pttype,
+        "size_bytes": disk_size_bytes,
+        "model": model,
+        "segments": segments,
+    })
+}
+
+#[cfg(any(unix, test))]
+fn remove_fstab_matching_lines(raw: &str, needle: &str) -> (String, usize) {
+    let target_uuid = format!("UUID={needle}");
+    let mut kept = Vec::new();
+    let mut removed = 0usize;
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            kept.push(line);
+            continue;
+        }
+        let cols: Vec<&str> = t.split_whitespace().collect();
+        if cols.len() >= 2 && (cols[0] == needle || cols[0] == target_uuid || cols[1] == needle) {
+            removed += 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    let mut out = kept.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    (out, removed)
+}
+
+#[cfg(unix)]
+fn canonical_or_self(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| path.to_string())
+}
+
+#[cfg(unix)]
+fn check_device_unmounted_and_not_swap(device: &str) -> Result<(), String> {
+    let target_canon = canonical_or_self(device);
+    let mounts_raw = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    for (dev, mp) in parse_proc_mounts(&mounts_raw) {
+        if dev == device || (dev.starts_with('/') && canonical_or_self(&dev) == target_canon) {
+            return Err(format!(
+                "refusing operation: {device} is currently mounted at '{mp}' (unmount first)"
+            ));
+        }
+    }
+    let swaps_raw = std::fs::read_to_string("/proc/swaps").unwrap_or_default();
+    for sw in parse_proc_swaps(&swaps_raw) {
+        if sw == device || (sw.starts_with('/') && canonical_or_self(&sw) == target_canon) {
+            return Err(format!(
+                "refusing operation: {device} is active swap space (swapoff first)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_fstab_atomic_verified(new_content: &str, check_token: &str) -> Result<(), String> {
+    let fstab = Path::new("/etc/fstab");
+    if fstab.exists() {
+        let meta = std::fs::symlink_metadata(fstab).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            return Err("refusing to modify symlink /etc/fstab".into());
+        }
+    }
+    let bak = Path::new("/etc/fstab.bak");
+    if fstab.is_file() {
+        let _ = std::fs::copy(fstab, bak);
+    }
+    let tmp = Path::new("/etc/fstab.ferrohelm.tmp");
+    let _ = std::fs::remove_file(tmp);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o644)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(tmp)
+            .map_err(|e| format!("create /etc/fstab tmp failed: {e}"))?;
+        f.write_all(new_content.as_bytes())
+            .map_err(|e| format!("write /etc/fstab tmp failed: {e}"))?;
+        let _ = f.sync_all();
+    }
+    std::fs::rename(tmp, fstab).map_err(|e| {
+        let _ = std::fs::remove_file(tmp);
+        format!("rename /etc/fstab failed: {e}")
+    })?;
+
+    let findmnt = find_bin("findmnt");
+    if Path::new(&findmnt).is_file() {
+        if let Ok(out) = Command::new(&findmnt)
+            .args(["--verify", "--tab-file", "/etc/fstab"])
+            .output()
+        {
+            if !out.status.success() {
+                let msg = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                )
+                .trim()
+                .to_string();
+                let lower = msg.to_ascii_lowercase();
+                if lower.contains("parse error")
+                    || lower.contains("unresolvable")
+                    || msg.contains(check_token)
+                {
+                    if bak.is_file() {
+                        let _ = std::fs::rename(bak, fstab);
+                    }
+                    return Err(format!("findmnt --verify failed (rolled back /etc/fstab): {msg}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn verify_no_symlink_under_mount_target(target: &str) -> Result<(), String> {
+    let mut cur = PathBuf::from("/");
+    for part in target.trim_start_matches('/').split('/') {
+        cur.push(part);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to mount through symlink component '{}'",
+                    cur.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn run_disk_op(action: DiskOp) -> Result<serde_json::Value, String> {
+    match action {
+        DiskOp::ProbeFreeSpace { device } => {
+            validate_whole_disk_device(&device)?;
+            let parted = find_bin("parted");
+            if !Path::new(&parted).is_file() {
+                return Err("parted is not installed on this host".into());
+            }
+            let out = Command::new(&parted)
+                .args(["-m", "-s", &device, "unit", "B", "print", "free"])
+                .output()
+                .map_err(|e| format!("parted exec failed: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let std_o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Err(if err.is_empty() { std_o } else { err });
+            }
+            let mut parsed = parse_parted_free_output(&String::from_utf8_lossy(&out.stdout));
+            if let Some(obj) = parsed.as_object_mut() {
+                obj.insert("device".into(), json!(device));
+            }
+            Ok(parsed)
+        }
+        DiskOp::Mount { device, target } => {
+            validate_block_device(&device)?;
+            validate_mount_target(&target)?;
+            verify_no_symlink_under_mount_target(&target)?;
+            let mounts_raw = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+            for (_, mp) in parse_proc_mounts(&mounts_raw) {
+                if mp == target {
+                    return Err(format!("mount target '{target}' is already mounted"));
+                }
+            }
+            std::fs::create_dir_all(&target)
+                .map_err(|e| format!("mkdir '{target}' failed: {e}"))?;
+            let out = Command::new(find_bin("mount"))
+                .args([&device, &target])
+                .output()
+                .map_err(|e| format!("mount exec failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "device": device, "target": target }))
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        DiskOp::Unmount { target } => {
+            let clean = target.trim();
+            if clean.is_empty() || clean.len() > 256 || !clean.starts_with('/') || clean.contains('\0') {
+                return Err("invalid unmount target".into());
+            }
+            if is_protected_mount_point(clean) {
+                return Err(format!(
+                    "refusing to unmount protected system mount point '{clean}'"
+                ));
+            }
+            let mounts_raw = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+            let mounts = parse_proc_mounts(&mounts_raw);
+            let matched = mounts.iter().find(|(_, mp)| mp == clean);
+            if matched.is_none() {
+                return Err(format!("'{clean}' is not currently mounted"));
+            }
+            let out = Command::new(find_bin("umount"))
+                .arg(clean)
+                .output()
+                .map_err(|e| format!("umount exec failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "target": clean }))
+            } else {
+                Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+            }
+        }
+        DiskOp::FstabAdd {
+            uuid,
+            target,
+            fs_type,
+            options,
+        } => {
+            validate_fstab_uuid(&uuid)?;
+            validate_mount_target(&target)?;
+            validate_fstab_fs_type(&fs_type)?;
+            let opts = options
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("defaults,nofail,noatime");
+            validate_fstab_options(opts)?;
+            let fs_clean = fs_type.to_ascii_lowercase();
+            let existing = std::fs::read_to_string("/etc/fstab").unwrap_or_default();
+            let uuid_key = format!("UUID={uuid}");
+            for line in existing.lines().map(str::trim) {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 2 && (cols[0] == uuid_key || cols[1] == target) {
+                    return Err("an /etc/fstab entry for this UUID or mount target already exists".into());
+                }
+            }
+            let mut updated = existing;
+            if !updated.is_empty() && !updated.ends_with('\n') {
+                updated.push('\n');
+            }
+            updated.push_str(&format!("{uuid_key} {target} {fs_clean} {opts} 0 2\n"));
+            write_fstab_atomic_verified(&updated, &target)?;
+            Ok(json!({ "ok": true, "uuid": uuid, "target": target, "fs_type": fs_clean, "options": opts }))
+        }
+        DiskOp::FstabRemove { uuid_or_target } => {
+            let needle = uuid_or_target.trim();
+            if needle.is_empty() || needle.contains(char::is_whitespace) || needle.contains('\0') {
+                return Err("invalid fstab identifier".into());
+            }
+            if needle.starts_with('/') && is_protected_mount_point(needle) {
+                return Err(format!("refusing to remove protected mount '{needle}' from /etc/fstab"));
+            }
+            let existing = std::fs::read_to_string("/etc/fstab")
+                .map_err(|e| format!("read /etc/fstab failed: {e}"))?;
+            // Guard against removing root/boot/EFI by UUID too.
+            let target_uuid = format!("UUID={needle}");
+            for line in existing.lines().map(str::trim) {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 2
+                    && (cols[0] == needle || cols[0] == target_uuid || cols[1] == needle)
+                    && is_protected_mount_point(cols[1])
+                {
+                    return Err(format!(
+                        "refusing to remove protected mount '{}' from /etc/fstab",
+                        cols[1]
+                    ));
+                }
+            }
+            let (updated, removed) = remove_fstab_matching_lines(&existing, needle);
+            if removed == 0 {
+                return Err("no matching /etc/fstab entry found".into());
+            }
+            write_fstab_atomic_verified(&updated, needle)?;
+            Ok(json!({ "ok": true, "removed": removed }))
+        }
+        DiskOp::SetLabel {
+            device,
+            fs_type,
+            label,
+        } => {
+            let _ = split_partition_device(&device)?;
+            let fs_lc = fs_type.trim().to_ascii_lowercase();
+            validate_fstab_fs_type(&fs_lc)?;
+            validate_fs_label(&fs_lc, &label)?;
+            check_device_unmounted_and_not_swap(&device)?;
+            let out = match fs_lc.as_str() {
+                "ext4" | "ext3" | "ext2" => Command::new(find_bin("e2label"))
+                    .args([&device, &label])
+                    .output(),
+                "vfat" => Command::new(find_bin("fatlabel"))
+                    .args([&device, &label])
+                    .output(),
+                "exfat" => Command::new(find_bin("exfatlabel"))
+                    .args([&device, &label])
+                    .output(),
+                "ntfs" | "ntfs3" => Command::new(find_bin("ntfslabel"))
+                    .args([&device, &label])
+                    .output(),
+                "xfs" => Command::new(find_bin("xfs_admin"))
+                    .args(["-L", if label.is_empty() { "--" } else { &label }, &device])
+                    .output(),
+                "btrfs" => Command::new(find_bin("btrfs"))
+                    .args(["filesystem", "label", &device, &label])
+                    .output(),
+                "swap" => Command::new(find_bin("swaplabel"))
+                    .args(["-L", &label, &device])
+                    .output(),
+                _ => return Err("unsupported filesystem for label change".into()),
+            }
+            .map_err(|e| format!("label tool failed: {e}"))?;
+            if out.status.success() {
+                Ok(json!({ "ok": true, "device": device, "label": label }))
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let std_o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Err(if err.is_empty() { std_o } else { err })
+            }
+        }
+        DiskOp::CreatePartition {
+            disk,
+            start_bytes,
+            end_bytes,
+            fs_type,
+        } => {
+            validate_whole_disk_device(&disk)?;
+            const MIB: u64 = 1024 * 1024;
+            if end_bytes <= start_bytes.saturating_add(MIB) {
+                return Err("partition size must be at least 1 MiB".into());
+            }
+            let parted = find_bin("parted");
+            if !Path::new(&parted).is_file() {
+                return Err("parted is not installed on this host".into());
+            }
+            // Verify requested bounds sit strictly inside an unallocated `free` gap.
+            let probe = Command::new(&parted)
+                .args(["-m", "-s", &disk, "unit", "B", "print", "free"])
+                .output()
+                .map_err(|e| format!("parted probe failed: {e}"))?;
+            if !probe.status.success() {
+                return Err("failed to inspect partition table (is disk initialized as GPT/MBR?)".into());
+            }
+            let parsed = parse_parted_free_output(&String::from_utf8_lossy(&probe.stdout));
+            let segs = parsed["segments"].as_array().cloned().unwrap_or_default();
+            let matching_gap = segs.iter().find(|s| {
+                s["kind"] == "free"
+                    && s["start_bytes"].as_u64().unwrap_or(u64::MAX) <= start_bytes
+                    && s["end_bytes"].as_u64().unwrap_or(0) >= end_bytes
+            });
+            if matching_gap.is_none() {
+                return Err("requested byte range does not fall cleanly inside an unallocated gap".into());
+            }
+            // Align inward to 1 MiB boundaries for optimal SSD/4K alignment and zero overlap.
+            let aligned_start = start_bytes.div_ceil(MIB).saturating_mul(MIB);
+            let aligned_end = (end_bytes / MIB).saturating_mul(MIB);
+            if aligned_end <= aligned_start.saturating_add(MIB) {
+                return Err("aligned partition range is smaller than 1 MiB".into());
+            }
+            let s_arg = format!("{aligned_start}B");
+            let e_arg = format!("{aligned_end}B");
+            let mut args = vec!["-s", &disk, "mkpart", "primary"];
+            if let Some(ft) = fs_type {
+                args.push(ft.parted_fs_type());
+            }
+            args.push(&s_arg);
+            args.push(&e_arg);
+            let out = Command::new(&parted)
+                .args(&args)
+                .output()
+                .map_err(|e| format!("parted mkpart failed: {e}"))?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let std_o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Err(if err.is_empty() { std_o } else { err });
+            }
+            let pp = find_bin("partprobe");
+            if Path::new(&pp).is_file() {
+                let _ = Command::new(pp).arg(&disk).output();
+            }
+            let ua = find_bin("udevadm");
+            if Path::new(&ua).is_file() {
+                let _ = Command::new(ua).args(["settle", "--timeout=5"]).output();
+            }
+            Ok(json!({
+                "ok": true,
+                "disk": disk,
+                "start_bytes": aligned_start,
+                "end_bytes": aligned_end,
+            }))
+        }
+        DiskOp::FormatPartition {
+            device,
+            fs_type,
+            label,
+        } => {
+            let _ = split_partition_device(&device)?;
+            check_device_unmounted_and_not_swap(&device)?;
+            let lbl = label.as_deref().map(str::trim).unwrap_or("");
+            if !lbl.is_empty() {
+                validate_fs_label(fs_type.as_str(), lbl)?;
+            }
+            let out = match fs_type {
+                DiskFsType::Ext4 => {
+                    let mut cmd = Command::new(find_bin("mkfs.ext4"));
+                    cmd.arg("-F");
+                    if !lbl.is_empty() {
+                        cmd.args(["-L", lbl]);
+                    }
+                    cmd.arg(&device).output()
+                }
+                DiskFsType::Btrfs => {
+                    let mut cmd = Command::new(find_bin("mkfs.btrfs"));
+                    cmd.arg("-f");
+                    if !lbl.is_empty() {
+                        cmd.args(["-L", lbl]);
+                    }
+                    cmd.arg(&device).output()
+                }
+                DiskFsType::Xfs => {
+                    let mut cmd = Command::new(find_bin("mkfs.xfs"));
+                    cmd.arg("-f");
+                    if !lbl.is_empty() {
+                        cmd.args(["-L", lbl]);
+                    }
+                    cmd.arg(&device).output()
+                }
+                DiskFsType::Exfat => {
+                    let mut cmd = Command::new(find_bin("mkfs.exfat"));
+                    if !lbl.is_empty() {
+                        cmd.args(["-n", lbl]);
+                    }
+                    cmd.arg(&device).output()
+                }
+                DiskFsType::Vfat => {
+                    let mut cmd = Command::new(find_bin("mkfs.vfat"));
+                    cmd.args(["-F", "32"]);
+                    if !lbl.is_empty() {
+                        cmd.args(["-n", lbl]);
+                    }
+                    cmd.arg(&device).output()
+                }
+                DiskFsType::Swap => {
+                    let mut cmd = Command::new(find_bin("mkswap"));
+                    if !lbl.is_empty() {
+                        cmd.args(["-L", lbl]);
+                    }
+                    cmd.arg(&device).output()
+                }
+            }
+            .map_err(|e| format!("mkfs failed: {e}"))?;
+            if out.status.success() {
+                let ua = find_bin("udevadm");
+                if Path::new(&ua).is_file() {
+                    let _ = Command::new(ua).args(["settle", "--timeout=5"]).output();
+                }
+                Ok(json!({
+                    "ok": true,
+                    "device": device,
+                    "fs_type": fs_type.as_str(),
+                    "label": lbl,
+                    "output": String::from_utf8_lossy(&out.stdout).trim(),
+                }))
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let std_o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Err(if err.is_empty() { std_o } else { err })
+            }
+        }
+        DiskOp::DeletePartition { device } => {
+            let (disk, part_num) = split_partition_device(&device)?;
+            check_device_unmounted_and_not_swap(&device)?;
+            let parted = find_bin("parted");
+            if !Path::new(&parted).is_file() {
+                return Err("parted is not installed on this host".into());
+            }
+            let out = Command::new(&parted)
+                .args(["-s", &disk, "rm", &part_num.to_string()])
+                .output()
+                .map_err(|e| format!("parted rm failed: {e}"))?;
+            if out.status.success() {
+                let pp = find_bin("partprobe");
+                if Path::new(&pp).is_file() {
+                    let _ = Command::new(pp).arg(&disk).output();
+                }
+                let ua = find_bin("udevadm");
+                if Path::new(&ua).is_file() {
+                    let _ = Command::new(ua).args(["settle", "--timeout=5"]).output();
+                }
+                Ok(json!({ "ok": true, "disk": disk, "deleted_partition": part_num, "device": device }))
+            } else {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let std_o = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                Err(if err.is_empty() { std_o } else { err })
+            }
+        }
+        DiskOp::SmartInfo { device } => {
+            validate_whole_disk_device(&device)?;
+            let smartctl = find_bin("smartctl");
+            if Path::new(&smartctl).is_file() {
+                if let Some((raw_json, via_sat)) = try_smartctl_json(&smartctl, &device) {
+                    return Ok(json!({
+                        "ok": true,
+                        "backend": "smartctl",
+                        "smartctl_installed": true,
+                        "via_sat_bridge": via_sat,
+                        "device": device,
+                        "raw": raw_json,
+                    }));
+                }
+            }
+            if device.contains("nvme") {
+                let nvme_bin = find_bin("nvme");
+                if Path::new(&nvme_bin).is_file() {
+                    if let Ok(out) = Command::new(&nvme_bin)
+                        .args(["smart-log", &device, "-o", "json"])
+                        .output()
+                    {
+                        if out.status.success() {
+                            if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                                return Ok(json!({
+                                    "ok": true,
+                                    "backend": "nvme-cli",
+                                    "smartctl_installed": Path::new(&smartctl).is_file(),
+                                    "device": device,
+                                    "nvme_log": parsed,
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
+            let basic = read_sysfs_disk_basic(&device);
+            Ok(json!({
+                "ok": true,
+                "backend": "sysfs-basic",
+                "smartctl_installed": Path::new(&smartctl).is_file(),
+                "install_hint": "sudo apt install smartmontools",
+                "device": device,
+                "basic": basic,
+            }))
+        }
+        DiskOp::SmartSelfTest { device, kind } => {
+            validate_whole_disk_device(&device)?;
+            let smartctl = find_bin("smartctl");
+            if !Path::new(&smartctl).is_file() {
+                return Err("smartmontools (smartctl) is not installed on this host".into());
+            }
+            let verb = match kind {
+                SmartSelfTestKind::Short => "short",
+                SmartSelfTestKind::Long => "long",
+            };
+            let run = |extra_sat: bool| {
+                let mut cmd = Command::new(&smartctl);
+                if extra_sat {
+                    cmd.args(["-d", "sat"]);
+                }
+                cmd.args(["-t", verb, &device]).output()
+            };
+            let mut out = run(false).map_err(|e| format!("smartctl failed: {e}"))?;
+            let mut combined = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if !out.status.success()
+                && (combined.contains("Unknown USB bridge") || combined.contains("specify device type"))
+            {
+                out = run(true).map_err(|e| format!("smartctl -d sat failed: {e}"))?;
+                combined = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            let started = combined.to_ascii_lowercase().contains("testing has begun")
+                || combined.to_ascii_lowercase().contains("self-test")
+                || out.status.success();
+            if started {
+                Ok(json!({
+                    "ok": true,
+                    "device": device,
+                    "kind": kind.as_str(),
+                    "output": combined.trim(),
+                }))
+            } else {
+                Err(combined.trim().to_string())
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn try_smartctl_json(smartctl: &str, device: &str) -> Option<(serde_json::Value, bool)> {
+    let fetch = |use_sat: bool| -> Option<serde_json::Value> {
+        let mut cmd = Command::new(smartctl);
+        cmd.args(["-j", "-a"]);
+        if use_sat {
+            cmd.args(["-d", "sat"]);
+        }
+        cmd.arg(device);
+        let out = cmd.output().ok()?;
+        let parsed = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()?;
+        // smartctl uses bitmask exit codes (errors/prefail still return full JSON).
+        let has_data = parsed.get("smart_status").is_some()
+            || parsed.get("ata_smart_attributes").is_some()
+            || parsed.get("nvme_smart_health_information_log").is_some()
+            || parsed.get("model_name").is_some();
+        if has_data { Some(parsed) } else { None }
+    };
+    if let Some(v) = fetch(false) {
+        return Some((v, false));
+    }
+    fetch(true).map(|v| (v, true))
+}
+
+#[cfg(unix)]
+fn read_sysfs_disk_basic(device: &str) -> serde_json::Value {
+    let name = device.strip_prefix("/dev/").unwrap_or(device);
+    let dev_dir = PathBuf::from(format!("/sys/block/{name}/device"));
+    let read_trim = |p: PathBuf| std::fs::read_to_string(p).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let model = read_trim(dev_dir.join("model"));
+    let vendor = read_trim(dev_dir.join("vendor"));
+    let firmware = read_trim(dev_dir.join("rev")).or_else(|| read_trim(dev_dir.join("firmware_rev")));
+    let rot = read_trim(PathBuf::from(format!("/sys/block/{name}/queue/rotational")))
+        .and_then(|s| s.parse::<u8>().ok())
+        .map(|v| v != 0);
+
+    let mut temp_c: Option<i64> = None;
+    let hwmon_roots = [
+        dev_dir.join("hwmon"),
+        PathBuf::from(format!("/sys/block/{name}/device/nvme")).join(name),
+    ];
+    for root in hwmon_roots {
+        if let Ok(rd) = std::fs::read_dir(&root) {
+            for ent in rd.flatten() {
+                if let Some(t) = read_trim(ent.path().join("temp1_input"))
+                    .and_then(|s| s.parse::<i64>().ok())
+                {
+                    if t > 0 && t < 150_000 {
+                        temp_c = Some(t / 1000);
+                        break;
+                    }
+                }
+            }
+        }
+        if temp_c.is_some() {
+            break;
+        }
+    }
+    json!({
+        "model": model,
+        "vendor": vendor,
+        "firmware": firmware,
+        "rotational": rot,
+        "temperature_c": temp_c,
+    })
 }
 
 #[cfg(unix)]
@@ -2390,7 +3931,7 @@ fn run_daemon(args: HelperArgs) -> Result<(), String> {
                 .ok()
                 .and_then(|g| g.as_ref().map(|s| s.running))
                 .unwrap_or(false);
-            if job_busy {
+            if job_busy || gpio_has_held_lines() {
                 last_activity = Instant::now();
                 continue;
             }
@@ -2440,5 +3981,80 @@ fn main() {
     if let Err(e) = run_daemon(args) {
         eprintln!("error: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_parted_free_machine_output() {
+        let sample = "\
+BYT;
+/dev/sda:240057409536B:scsi:512:512:gpt:ATA KINGSTON SA400:;
+1:1048576B:537919487B:536870912B:fat32:EFI:boot, esp;
+1:537919488B:2000000000B:1462080512B:free;
+2:2000000001B:49520571392B:47520571392B:ext4:root:;
+";
+        let out = parse_parted_free_output(sample);
+        assert_eq!(out["pttype"], "gpt");
+        assert_eq!(out["size_bytes"], 240057409536u64);
+        assert_eq!(out["model"], "ATA KINGSTON SA400");
+        let segs = out["segments"].as_array().unwrap();
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[0]["kind"], "part");
+        assert_eq!(segs[0]["number"], 1);
+        assert_eq!(segs[0]["fs"], "fat32");
+        assert_eq!(segs[0]["flags"], json!(["boot", "esp"]));
+        assert_eq!(segs[1]["kind"], "free");
+        assert_eq!(segs[1]["size_bytes"], 1462080512u64);
+        assert_eq!(segs[2]["kind"], "part");
+        assert_eq!(segs[2]["number"], 2);
+    }
+
+    #[test]
+    fn parses_mounts_swaps_and_removes_fstab_entries() {
+        let mounts = "/dev/sda3 /media/user/ExTra\\040Storage ntfs3 rw 0 0\n/dev/sda4 / ext4 rw 0 0\n";
+        let parsed = parse_proc_mounts(mounts);
+        assert_eq!(parsed[0], ("/dev/sda3".into(), "/media/user/ExTra Storage".into()));
+        assert_eq!(parsed[1], ("/dev/sda4".into(), "/".into()));
+
+        let swaps = "Filename\tType\tSize\n/dev/sda2\tpartition\t4194300\n";
+        assert_eq!(parse_proc_swaps(swaps), vec!["/dev/sda2"]);
+
+        let fstab = "# comment\nUUID=AAA / ext4 defaults 0 1\nUUID=BBB /mnt/data ext4 defaults,nofail 0 2\n";
+        let (updated, removed) = remove_fstab_matching_lines(fstab, "BBB");
+        assert_eq!(removed, 1);
+        assert!(updated.contains("UUID=AAA"));
+        assert!(!updated.contains("UUID=BBB"));
+    }
+
+    #[test]
+    fn parses_i2cdetect_grid_and_checks_gpio_abi_sizes() {
+        let grid = "\
+     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f
+00:                         -- -- -- -- -- -- -- --
+30: -- -- -- -- -- -- -- -- -- -- -- -- 3c -- -- --
+40: -- -- -- -- -- -- -- -- UU -- -- -- -- -- -- --
+70: -- -- -- -- -- -- 76 --
+";
+        let devs = parse_i2cdetect_output(grid);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0]["addr"], "0x3c");
+        assert!(devs[0]["hint"].as_str().unwrap().contains("OLED"));
+        assert_eq!(devs[1]["addr"], "0x76");
+        assert!(devs[1]["hint"].as_str().unwrap().contains("BME280"));
+
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(std::mem::size_of::<gpio_uapi::GpioChipInfo>(), 68);
+            assert_eq!(std::mem::size_of::<gpio_uapi::GpioLineInfo>(), 72);
+            assert_eq!(std::mem::size_of::<gpio_uapi::GpioHandleRequest>(), 364);
+            assert_eq!(std::mem::size_of::<gpio_uapi::GpioHandleData>(), 64);
+            assert_eq!(std::mem::size_of::<gpio_uapi::GpioEventRequest>(), 48);
+            assert_eq!(std::mem::size_of::<gpio_uapi::GpioEventData>(), 16);
+        }
     }
 }

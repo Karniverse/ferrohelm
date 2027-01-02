@@ -108,7 +108,7 @@ EXAMPLES:
   # One-liner (opens interactive setup wizard in a terminal, or uses defaults if non-interactive)
   curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh
 
-  # Unattended LAN install with all 21 external modules (0 MB idle until opened)
+  # Unattended LAN install with all 23 external modules (0 MB idle until opened)
   curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | \
     sudo sh -s -- --bind 0.0.0.0 --port 9090 --modules all
 
@@ -770,7 +770,7 @@ run_interactive_wizard() {
 
   printf "\n  External modules (0 MB idle until opened):\n"
   printf "    1) Core only (smallest footprint; install modules later in UI)\n"
-  printf "    2) All 21 modules pre-installed\n"
+  printf "    2) All 23 modules pre-installed\n"
   ans="$(prompt_tty "  Choose [1]: ")"
   case "$ans" in
     2) MODULES="all"; MODULES_SET=1 ;;

@@ -14,6 +14,7 @@
     process_interval_ms: 3000,
     idle_exit_secs: 0,
     mod_idle_secs: 180,
+    session_idle_mins: 30,
     secure_cookie: false,
     registry_url: '',
     ...DEFAULT_UI_PREFS,
@@ -98,6 +99,7 @@
         process_interval_ms: Number(form.process_interval_ms),
         idle_exit_secs: Number(form.idle_exit_secs),
         mod_idle_secs: Number(form.mod_idle_secs),
+        session_idle_mins: Number(form.session_idle_mins),
         chart_points: Number(form.chart_points),
       };
       const res = await apiFetch('/api/settings', { method: 'POST', json: payload });
@@ -185,6 +187,8 @@
             <option value="md">Default (13.5px)</option>
             <option value="lg">Comfortable (14.5px)</option>
             <option value="xl">Large (15.5px)</option>
+            <option value="2xl">Extra Large (17px)</option>
+            <option value="3xl">Huge (19px)</option>
           </select>
         </div>
         <div class="field" style="margin-bottom: 0;">
@@ -349,6 +353,19 @@
             <label for="s-core-idle">Core Idle Exit (s, 0=never)</label>
             <input id="s-core-idle" class="input mono" type="number" min="0" max="86400" bind:value={form.idle_exit_secs} required />
           </div>
+        </div>
+
+        <div class="field">
+          <label for="s-sess-idle">Session Inactivity Logout (min, 0=off)</label>
+          <select id="s-sess-idle" class="select mono" bind:value={form.session_idle_mins}>
+            <option value={0}>Off (12h session only)</option>
+            <option value={5}>5 minutes</option>
+            <option value={15}>15 minutes</option>
+            <option value={30}>30 minutes</option>
+            <option value={60}>60 minutes</option>
+            <option value={120}>120 minutes</option>
+            <option value={240}>240 minutes</option>
+          </select>
         </div>
 
         <div class="field" style="margin-bottom: 0;">

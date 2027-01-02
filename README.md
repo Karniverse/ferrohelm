@@ -21,14 +21,14 @@
   <a href="#goals--footprint-targets"><img src="https://img.shields.io/badge/platform-Linux%20%28x86__64%20%7C%20aarch64%29%20%7C%20Windows-555555?style=flat-square&logo=linux&logoColor=white" alt="Platforms" /></a>
   <a href="#goals--footprint-targets"><img src="https://img.shields.io/badge/binary%20%28musl%29-1.6%E2%80%931.8%20MB-2ea043?style=flat-square" alt="Binary (musl)" /></a>
   <a href="#goals--footprint-targets"><img src="https://img.shields.io/badge/idle%20RAM-0%E2%80%935.3%20MB-2ea043?style=flat-square" alt="Idle RAM" /></a>
-  <a href="docs/MODULES.md"><img src="https://img.shields.io/badge/modules-7%20core%20%2B%2021%20external-e07a3f?style=flat-square" alt="Modules" /></a>
+  <a href="docs/MODULES.md"><img src="https://img.shields.io/badge/modules-7%20core%20%2B%2023%20external-e07a3f?style=flat-square" alt="Modules" /></a>
 </p>
 
 An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashboard written in **Rust** with a thin **Svelte 5** UI shell.
 
 > Built for low-RAM homelabs, single-board computers (`aarch64`), VPS nodes, and Windows servers—without Docker, Node runtimes, or heavy background daemons.
 
-**Status:** **v1.0 Stable Ready** — **25 crates**, **8 core views + 21 external modules** (incl. **Ferron** visual editor, `systemd` unit/drop-in editor, Firewall port→process inspector, Process Details, Live Package Progress, Unmounted Storage, Shares visual editor, ARM64 SBC Device Tree specs, Self-Updater & Per-Module Updates), standalone [custom module template](templates/module-template/), automated SemVer stable releases, **`2.5 MB`** Linux binary & **`~2.5–5.3 MB`** idle RSS (**`0 MB`** w/ `systemd` socket activation).
+**Status:** **v1.0 Stable / v1.1 Ready** — **27 crates**, **8 core views + 23 external modules** (incl. **Disk Usage** WizTree-style treemap, **Storage** GParted-style partitions + **SMART/NVMe** health scores, **GPIO & Hardware** SBC control/PWM/I2C/thermal rules, categorized **CPU/GPU/Storage thermals & fan speeds**, **Ferron** 2.x/3.x visual editor w/ Disable toggle, `systemd` unit/drop-in editor, Firewall port→process inspector, Process Details, Live Package Progress, Shares visual editor, ARM64 SBC Device Tree specs, Inactivity Logout Timer, Proportional Font Scaling, Self-Updater & Per-Module Updates), standalone [custom module template](templates/module-template/), automated SemVer stable releases, **`2.5 MB`** Linux binary & **`~2.5–5.3 MB`** idle RSS (**`0 MB`** w/ `systemd` socket activation).
 
 ---
 
@@ -40,7 +40,7 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 |---|---|
 | ![Live Vitals](docs/screenshots/02-vitals.png) | ![Processes](docs/screenshots/03-processes.png) |
 
-| System Specs (Hardware Inventory) | Modules & Light Theme (21 Signed Modules) |
+| System Specs (Hardware Inventory) | Modules & Light Theme (23 Signed Modules) |
 |---|---|
 | ![System Specs](docs/screenshots/04-specs.png) | ![Modules Light Theme](docs/screenshots/05-modules-light.png) |
 
@@ -57,8 +57,8 @@ An ultra-lightweight, cross-platform (**Linux + Windows**), modular server dashb
 | **Linux `x86_64-gnu` core (`ferrohelm`, Debian 13 measured)** | **2.5 MB** (pre-gzipped UI saved **`397.6 KiB`**; incl. Updater/Specs/Fleet/Process Inspector/RBAC/2FA/`xterm.js`) |
 | **Linux privileged helper (`ferrohelm-helper`, Debian 13 measured)** | **~623 KB** (`0 MB` idle socket-activated; `0`-wakeup `poll()`) |
 | **Linux `musl` idle / active RSS (Phase 2D baseline)** | **1.71 MB** idle · **2.56 MB** active (`ferrohelm-helper`: **428 KB** idle) |
-| **Linux glibc RSS (all 21 external modules installed & stopped)** | **5.28 MB (`5,408 kB`)** post-Argon2id (`mallopt(M_MMAP_THRESHOLD, 128K)`) |
-| **External modules (21 total, Debian 13 / Windows signed bundles)** | **188–284 KB** `.tar.gz` (Linux) · **147–192 KB** `.tar.gz` (Windows) (**0 MB idle** when stopped) |
+| **Linux glibc RSS (all 21 external modules installed & stopped, v1.0 baseline)** | **5.28 MB (`5,408 kB`)** post-Argon2id (`mallopt(M_MMAP_THRESHOLD, 128K)`) |
+| **External modules (23 total: 23 Linux / 22 Windows)** | **188–308 KB** binary / `.tar.gz` (**0 MB idle** when stopped) |
 | **UI shell initial bundle (pre-gzipped inside binary)** | **57.2 KiB** JS + **3.16 KiB** CSS (`xterm` lazy-loads at **72.6 KiB**) |
 | **Linux idle RAM target** | **2–6 MB RSS** (**0 MB** w/ `systemd` `.socket`) |
 | **Unloaded downloadable module RAM** | **0 MB RSS** |
@@ -81,7 +81,7 @@ ferrohelm-core (Rust · axum + rustls + rust-embed)
    └── Tier 2 — Downloadable modules (signed .tar.gz micro-binaries)
          Unix Domain Socket (Linux) / Named Pipe (Windows)
          Spawned on demand → auto-stopped after idle timeout (0 MB idle)
-         ├── OS Admin:     services · storage · network · firewall · users · packages · scheduler · power
+         ├── OS Admin:     services · storage · disk-usage · gpio (Linux) · network · firewall · users · packages · scheduler · power
          ├── Server Stack: web-proxy · containers · vms · shares · databases · dns · mail · backups · apps
          └── Ops & Alerts: metrics-history · alerts · tunnels · scripts
 ```
@@ -106,7 +106,7 @@ ferrohelm/
 │   ├── core/                   # Host binary (feature-flagged built-ins, Updater, Fleet, Specs, RBAC)
 │   ├── helper/                 # Socket-activated Linux privileged daemon (allowlisted ops only)
 │   └── fh-sign/                # Ed25519 module bundle signing CLI
-├── modules/                    # 21 standalone external module crates (0 MB idle until opened)
+├── modules/                    # 23 standalone external module crates (0 MB idle until opened)
 ├── templates/
 │   └── module-template/        # Standalone starter template for building custom modules
 ├── ui/                         # Thin Svelte 5 + Vite shell, SmoothChart & pre-gzip script
@@ -124,7 +124,7 @@ ferrohelm/
 curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh
 ```
 
-Running that in a terminal opens a short interactive wizard (press Enter to accept defaults — localhost `127.0.0.1:9090`, hardened `systemd` socket activation, privileged helper, core-only or all 21 modules). In scripts/CI or when flags are passed, it runs unattended.
+Running that in a terminal opens a short interactive wizard (press Enter to accept defaults — localhost `127.0.0.1:9090`, hardened `systemd` socket activation, privileged helper, core-only or all 23 Linux modules). In scripts/CI or when flags are passed, it runs unattended.
 
 <details>
 <summary>Non-interactive flags, uninstall &amp; troubleshooting</summary>
@@ -133,7 +133,7 @@ Running that in a terminal opens a short interactive wizard (press Enter to acce
 # Unattended defaults (no prompts)
 curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh -s -- --yes
 
-# LAN install with all 21 bundled external modules (0 MB idle until opened)
+# LAN install with all 23 bundled external modules (0 MB idle until opened)
 curl -fsSL https://raw.githubusercontent.com/Karniverse/ferrohelm/main/install.sh | sudo sh -s -- --bind 0.0.0.0 --port 9090 --modules all
 
 # Preview without making changes (no root needed)
@@ -170,8 +170,8 @@ Clone [templates/module-template/](templates/module-template/) to create a custo
 Every push to `main` automatically computes the next SemVer release tag (`v1.0.0` initially, then `patch` / `minor` on `feat:` / `major` on `BREAKING CHANGE:` via Conventional Commits), stamps the version into `Cargo.toml` and all module manifests, and publishes **two clean GitHub Releases** (keeping the latest 10 stable + 10 module releases):
 
 - **Main release (`vX.Y.Z`) — 8 files only:** static `x86_64`/`aarch64` `musl` `.tar.gz`, Windows `x86_64` `.zip`, `index-{linux-x86_64,linux-aarch64,windows-x86_64}.json`, `ferrohelm-official.pub`, and `SHA256SUMS.txt`.
-- **Standalone modules release (`modules-vX.Y.Z`):** all 63 individual `mod-<id>-<target>.tar.gz` bundles (`21 × 3` targets) plus `SHA256SUMS.txt`, referenced directly from `index-*.json`. Marked prerelease with `make_latest: false` so it never collides with core updates.
-- **Direct categorized downloads:** browse core binaries, marketplace indexes, and all 21 standalone `.tar.gz` module bundles at **[ferrohelm.karmukil.in/downloads/](https://ferrohelm.karmukil.in/downloads/)**.
+- **Standalone modules release (`modules-vX.Y.Z`):** all 68 individual `mod-<id>-<target>.tar.gz` bundles (`23` Linux × `2` + `22` Windows) plus `SHA256SUMS.txt`, referenced directly from `index-*.json`. Marked prerelease with `make_latest: false` so it never collides with core updates.
+- **Direct categorized downloads:** browse core binaries, marketplace indexes, and all 23 standalone `.tar.gz` module bundles at **[ferrohelm.karmukil.in/downloads/](https://ferrohelm.karmukil.in/downloads/)**.
 
 ### Release Signing (Ed25519)
 
@@ -215,7 +215,7 @@ cargo build --release --features tls
 cargo build --release --target x86_64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl
 
-# Pack ALL 21 installable signed external module bundles (.tar.gz + .sig + .meta.json + index.json)
+# Pack ALL installable signed external module bundles (23 Linux / 22 Windows) (.tar.gz + .sig + .meta.json + index.json)
 # Output (gitignored): dist-modules/<os>-<arch>/
 bash scripts/pack-modules.sh            # Linux (adds --skip-build to reuse target/release)
 powershell -File scripts/pack-modules.ps1   # Windows (adds -SkipBuild to reuse target\release)
@@ -249,6 +249,12 @@ powershell -File scripts/pack-modules.ps1   # Windows (adds -SkipBuild to reuse 
   - **Visual Editors Everywhere:** **`mod-web-proxy`** (Ferron KDL, Nginx, Caddy, Apache site cards w/ rollback & reload), **`mod-shares`** (Samba `testparm` CRUD & NFS exports), **`mod-firewall`** (interactive UFW rules, default policies, Fail2ban jails, **click-a-rule port → listening process inspector**), and **`mod-services`** (safe `systemd` drop-in override & local unit editor w/ `systemd-analyze verify` rollback).
   - **Diagnostics & SBC Support:** Clickable **Process Inspector** (full `cmdline`, `systemd` unit, clickable parent/children, listening ports, memory breakdown, safety badge; zero env secret leakage), **ARM64 SBC Specs** (Orange Pi / Raspberry Pi / Rockchip CPU implementer/part lookup, big.LITTLE, Device Tree & SoC), rich **`mod-network`** (link speed, duplex, MAC, MTU, manufacturer/driver, RX/TX, upstream `resolvectl` DNS), **`mod-packages`** live progress streaming, **`mod-storage`** unmounted partition tree, Terminal launch button, CLI `--create-user`, and **`templates/module-template/`**.
   - **Automated Stable Releases:** `.github/workflows/release.yml` automatically bumps SemVer tags on every push to `main` (`v1.0.0`+), publishes standalone `mod-*.tar.gz` + `index-*.json`, and keeps the latest 10 stable releases.
+- [x] **v1.1 Hardware, Disks & Observability Suite:**
+  - **`mod-disk-usage` (22nd module):** read-only WizTree-style single-pass disk analyzer (`307.5 KB` exe, `0 MB` idle) with squarified `<canvas>` treemap, Top 50 largest files, extension breakdown, and drill-down breadcrumbs.
+  - **`mod-storage` GParted + SMART Upgrade:** color-coded horizontal **Partitions** bar, docked Partition Inspector, typed `HelperOp::DiskOp` (mount/unmount/`fstab` w/ `findmnt --verify` rollback, label, create/format/delete w/ `Role::Admin`, Bearer tokens blocked & type-to-confirm exact partition name), plus **Health / SMART** tab (CrystalDiskInfo / Hard Disk Sentinel `0–100%` score, NVMe/SATA attributes, USB `-d sat` fallback, self-tests & zero-install Windows fallback).
+  - **`mod-gpio` (23rd module, Linux):** pure-Rust GPIO cdev v1 ioctl (`220.5 KB` exe, zero `libgpiod` dep) w/ persistent output latching, pulse, custom labels, kernel-lock guard, **Orange Pi Zero 2W (26-pin)** & **Raspberry Pi (40-pin)** pinouts, hardware **PWM**, one-shot **Edge Watch**, read-only **I2C Scanner**, and **Thermal Rules** w/ hysteresis.
+  - **Categorized Thermals & Cooling Fans (`vitals`):** `CPU`/`GPU`/`Storage`/`Board`/`Battery` sensor groups w/ hardware `max`/`crit` thresholds, session min/max & click-to-graph `SmoothChart`, plus `CPU`/`GPU`/`Chassis` fan RPM & % monitoring (`hwmon`, `thermal_zone`, cached `nvidia-smi`, Windows WMI/LibreHardwareMonitor).
+  - **UX & Proxy Fixes:** Ferron 2.x KDL balance-check fallback + site `Disable` toggle (all 4 reverse proxies), configurable **Session Inactivity Logout** countdown pill (`Off` / `5–240 min`, multi-tab sync), and real proportional CSS font scaling (`--ui-scale` + `2xl`/`3xl` presets).
 
 ---
 

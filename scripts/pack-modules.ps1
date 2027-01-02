@@ -1,4 +1,4 @@
-# Build and pack ALL 21 installable signed Windows external module bundles (.tar.gz + .sig + .meta.json + index.json)
+# Build and pack ALL 22 Windows installable signed external module bundles (.tar.gz + .sig + .meta.json + index.json)
 # into dist-modules\windows-x86_64\ (gitignored).
 param([switch]$SkipBuild)
 $ErrorActionPreference = 'Stop'
@@ -7,7 +7,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
 $Modules = @(
-  'services','storage','network','firewall','containers','packages','users','scheduler',
+  'services','storage','disk-usage','network','firewall','containers','packages','users','scheduler',
   'web-proxy','shares','backups',
   'metrics-history','alerts','databases','dns','mail','power','tunnels','vms','apps','scripts'
 )

@@ -39,8 +39,47 @@ export function mount(container, ctx) {
       key: defaults.key || '',
       compress: Boolean(defaults.compress),
       websocket: Boolean(defaults.websocket),
+      disabled: Boolean(defaults.disabled),
       extraLines: defaults.extraLines || [],
     };
+  }
+
+  // Extract `[ferrohelm:disabled]` commented-out blocks so they round-trip into disabled site cards.
+  function splitDisabledBlocks(text, commentPrefix) {
+    const marker = `${commentPrefix} [ferrohelm:disabled]`;
+    const stripRe = commentPrefix === '//' ? /^\s*\/\/ ?/ : /^\s*# ?/;
+    const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+    const activeLines = [];
+    const disabledChunks = [];
+    let i = 0;
+    while (i < lines.length) {
+      if (lines[i].trim() === marker) {
+        i += 1;
+        const inner = [];
+        while (i < lines.length) {
+          const t = lines[i].trim();
+          if (t === marker || !t) break;
+          if (!t.startsWith(commentPrefix)) break;
+          inner.push(lines[i].replace(stripRe, ''));
+          i += 1;
+        }
+        if (inner.length) disabledChunks.push(inner.join('\n'));
+        continue;
+      }
+      activeLines.push(lines[i]);
+      i += 1;
+    }
+    return { activeText: activeLines.join('\n'), disabledChunks };
+  }
+
+  function sortSitesEnabledFirst(sites) {
+    const enabled = [];
+    const disabled = [];
+    for (const s of sites || []) {
+      if (s.disabled) disabled.push(s);
+      else enabled.push(s);
+    }
+    return [...enabled, ...disabled];
   }
 
   // --- Lightweight round-trip parsers (preserve global preamble + unknown directives) ---
@@ -91,107 +130,203 @@ export function mount(container, ctx) {
     }
 
     if (server === 'ferron' || format === 'kdl') {
-      const { preamble, blocks } = parseBraceBlocks(text);
-      const keepPreamble = [...preamble];
-      const sites = [];
-      let hadComplex = false;
-      for (const blk of blocks) {
-        const hl = blk.header.toLowerCase();
-        if (hl === 'globals' || hl.startsWith('globals ')) {
-          keepPreamble.push(`${blk.header} {`);
-          keepPreamble.push(...blk.body);
-          keepPreamble.push('}');
-          continue;
-        }
-        const site = newSite({ host: blk.header.replace(/^"|"$/g, ''), tls: 'auto', extraLines: [] });
-        for (const raw of blk.body) {
-          const t = raw.trim();
-          if (!t || t.startsWith('//')) {
-            if (t) site.extraLines.push(raw);
+      const { activeText, disabledChunks } = splitDisabledBlocks(text, '//');
+      const parseFerronActive = (src) => {
+        const { preamble, blocks } = parseBraceBlocks(src);
+        const keepPreamble = [...preamble];
+        const sites = [];
+        let hadComplex = false;
+        for (const blk of blocks) {
+          const hl = blk.header.toLowerCase();
+          if (hl === 'globals' || hl.startsWith('globals ')) {
+            keepPreamble.push(`${blk.header} {`);
+            keepPreamble.push(...blk.body);
+            keepPreamble.push('}');
             continue;
           }
-          let m;
-          if ((m = t.match(/^proxy\s+"?([^"\s]+)"?/))) {
-            site.mode = 'proxy';
-            site.target = m[1];
-          } else if ((m = t.match(/^root\s+"?([^"]+)"?/))) {
-            site.mode = 'static';
-            site.target = m[1].trim();
-          } else if ((m = t.match(/^redirect\s+"?([^"\s]+)"?/))) {
-            site.mode = 'redirect';
-            site.target = m[1];
-          } else if (/^tls\s+#?false\b|^tls\s+off\b|^auto_tls\s+#?false\b/.test(t)) {
-            site.tls = 'off';
-          } else if ((m = t.match(/^tls\s+"([^"]+)"\s+"([^"]+)"/))) {
-            site.tls = 'custom';
-            site.cert = m[1];
-            site.key = m[2];
-          } else if (/^compressed\s+#?true\b|^compress\b/.test(t)) {
-            site.compress = true;
-          } else if (/^proxy_ws\b|^websocket\b/.test(t)) {
-            site.websocket = true;
-          } else {
-            site.extraLines.push(raw);
-            if (t.includes('{')) hadComplex = true;
+          const site = newSite({ host: blk.header.replace(/^"|"$/g, ''), tls: 'auto', extraLines: [] });
+          for (const raw of blk.body) {
+            const t = raw.trim();
+            if (!t || t.startsWith('//')) {
+              if (t) site.extraLines.push(raw);
+              continue;
+            }
+            let m;
+            if ((m = t.match(/^proxy\s+"?([^"\s]+)"?/))) {
+              site.mode = 'proxy';
+              site.target = m[1];
+            } else if ((m = t.match(/^root\s+"?([^"]+)"?/))) {
+              site.mode = 'static';
+              site.target = m[1].trim();
+            } else if ((m = t.match(/^redirect\s+"?([^"\s]+)"?/))) {
+              site.mode = 'redirect';
+              site.target = m[1];
+            } else if (/^tls\s+#?false\b|^tls\s+off\b|^auto_tls\s+#?false\b/.test(t)) {
+              site.tls = 'off';
+            } else if ((m = t.match(/^tls\s+"([^"]+)"\s+"([^"]+)"/))) {
+              site.tls = 'custom';
+              site.cert = m[1];
+              site.key = m[2];
+            } else if (/^compressed\s+#?true\b|^compress\b/.test(t)) {
+              site.compress = true;
+            } else if (/^proxy_ws\b|^websocket\b/.test(t)) {
+              site.websocket = true;
+            } else {
+              site.extraLines.push(raw);
+              if (t.includes('{')) hadComplex = true;
+            }
           }
+          sites.push(site);
         }
-        sites.push(site);
-      }
+        return { preamble: keepPreamble.join('\n').trimEnd(), sites, hadComplex };
+      };
+      const main = parseFerronActive(activeText);
+      const disabledSites = disabledChunks.flatMap((c) => parseFerronActive(c).sites.map((s) => ({ ...s, disabled: true })));
       return {
         supported: true,
-        preamble: keepPreamble.join('\n').trimEnd(),
-        sites,
-        note: hadComplex ? 'Nested Ferron directives detected — preserved verbatim inside each site card.' : '',
+        preamble: main.preamble,
+        sites: sortSitesEnabledFirst([...main.sites, ...disabledSites]),
+        note: main.hadComplex ? 'Nested Ferron directives detected — preserved verbatim inside each site card.' : '',
       };
     }
 
     if (server === 'caddy' || format === 'caddyfile') {
-      const { preamble, blocks } = parseBraceBlocks(text);
-      const keepPreamble = [...preamble];
-      const sites = [];
-      for (const blk of blocks) {
-        if (!blk.header) {
-          keepPreamble.push('{', ...blk.body, '}');
-          continue;
-        }
-        const site = newSite({ host: blk.header, tls: 'auto', extraLines: [] });
-        for (const raw of blk.body) {
-          const t = raw.trim();
-          if (!t) continue;
-          let m;
-          if ((m = t.match(/^reverse_proxy\s+(\S+)/))) {
-            site.mode = 'proxy';
-            site.target = m[1];
-          } else if ((m = t.match(/^root\s+\*\s+(\S+)/))) {
-            site.mode = 'static';
-            site.target = m[1];
-          } else if ((m = t.match(/^redir\s+(\S+)/))) {
-            site.mode = 'redirect';
-            site.target = m[1];
-          } else if (/^tls\s+internal\b/.test(t)) {
-            site.tls = 'off';
-          } else if ((m = t.match(/^tls\s+(\S+)\s+(\S+)/))) {
-            site.tls = 'custom';
-            site.cert = m[1];
-            site.key = m[2];
-          } else if (/^encode\b/.test(t)) {
-            site.compress = true;
-          } else if (/^file_server\b/.test(t)) {
-            // emitted automatically for static mode
-          } else {
-            site.extraLines.push(raw);
+      const { activeText, disabledChunks } = splitDisabledBlocks(text, '//');
+      const parseCaddyActive = (src) => {
+        const { preamble, blocks } = parseBraceBlocks(src);
+        const keepPreamble = [...preamble];
+        const sites = [];
+        for (const blk of blocks) {
+          if (!blk.header) {
+            keepPreamble.push('{', ...blk.body, '}');
+            continue;
           }
+          const site = newSite({ host: blk.header, tls: 'auto', extraLines: [] });
+          for (const raw of blk.body) {
+            const t = raw.trim();
+            if (!t) continue;
+            let m;
+            if ((m = t.match(/^reverse_proxy\s+(\S+)/))) {
+              site.mode = 'proxy';
+              site.target = m[1];
+            } else if ((m = t.match(/^root\s+\*\s+(\S+)/))) {
+              site.mode = 'static';
+              site.target = m[1];
+            } else if ((m = t.match(/^redir\s+(\S+)/))) {
+              site.mode = 'redirect';
+              site.target = m[1];
+            } else if (/^tls\s+internal\b/.test(t)) {
+              site.tls = 'off';
+            } else if ((m = t.match(/^tls\s+(\S+)\s+(\S+)/))) {
+              site.tls = 'custom';
+              site.cert = m[1];
+              site.key = m[2];
+            } else if (/^encode\b/.test(t)) {
+              site.compress = true;
+            } else if (/^file_server\b/.test(t)) {
+              // emitted automatically for static mode
+            } else {
+              site.extraLines.push(raw);
+            }
+          }
+          sites.push(site);
         }
-        sites.push(site);
-      }
-      return { supported: true, preamble: keepPreamble.join('\n').trimEnd(), sites, note: '' };
+        return { preamble: keepPreamble.join('\n').trimEnd(), sites };
+      };
+      const main = parseCaddyActive(activeText);
+      const disabledSites = disabledChunks.flatMap((c) => parseCaddyActive(c).sites.map((s) => ({ ...s, disabled: true })));
+      return { supported: true, preamble: main.preamble, sites: sortSitesEnabledFirst([...main.sites, ...disabledSites]), note: '' };
     }
 
     if (server === 'nginx') {
-      const { preamble, blocks } = parseBraceBlocks(text);
-      const serverBlocks = blocks.filter((b) => /^server\b/.test(b.header.trim()));
-      const nonServer = blocks.filter((b) => !/^server\b/.test(b.header.trim()));
-      if (!serverBlocks.length && nonServer.length) {
+      const { activeText, disabledChunks } = splitDisabledBlocks(text, '#');
+      const parseNginxActive = (src, allowEmptyHeaderCheck) => {
+        const { preamble, blocks } = parseBraceBlocks(src);
+        const serverBlocks = blocks.filter((b) => /^server\b/.test(b.header.trim()));
+        const nonServer = blocks.filter((b) => !/^server\b/.test(b.header.trim()));
+        if (allowEmptyHeaderCheck && !serverBlocks.length && nonServer.length) {
+          return { unsupported: true, preamble: text, sites: [] };
+        }
+        const keepPreamble = [...preamble];
+        for (const ns of nonServer) keepPreamble.push(`${ns.header} {`, ...ns.body, '}');
+        const sites = [];
+        for (const blk of serverBlocks) {
+          const site = newSite({ host: '_', listen: '80', tls: 'off', extraLines: [] });
+          let inLoc = false;
+          let locDepth = 0;
+          const locExtras = [];
+          for (const raw of blk.body) {
+            const t = raw.trim();
+            if (!t) continue;
+            let m;
+            if (!inLoc && (m = t.match(/^listen\s+([^;\s]+)/))) {
+              site.listen = m[1];
+              if (/\bssl\b/.test(t)) site.tls = 'custom';
+              continue;
+            }
+            if (!inLoc && (m = t.match(/^server_name\s+([^;]+);/))) {
+              site.host = m[1].trim();
+              continue;
+            }
+            if (!inLoc && (m = t.match(/^ssl_certificate\s+([^;]+);/))) {
+              site.tls = 'custom';
+              site.cert = m[1].trim();
+              continue;
+            }
+            if (!inLoc && (m = t.match(/^ssl_certificate_key\s+([^;]+);/))) {
+              site.tls = 'custom';
+              site.key = m[1].trim();
+              continue;
+            }
+            if (!inLoc && (m = t.match(/^root\s+([^;]+);/))) {
+              site.mode = 'static';
+              site.target = m[1].trim();
+              continue;
+            }
+            if (!inLoc && (m = t.match(/^return\s+30[1278]\s+([^;]+);/))) {
+              site.mode = 'redirect';
+              site.target = m[1].trim();
+              continue;
+            }
+            if (/^location\s+\/\s*\{$/.test(t)) {
+              inLoc = true;
+              locDepth = 1;
+              continue;
+            }
+            if (inLoc) {
+              if (t.includes('{')) locDepth += 1;
+              if (t.includes('}')) {
+                locDepth -= 1;
+                if (locDepth <= 0) {
+                  inLoc = false;
+                  continue;
+                }
+              }
+              if ((m = t.match(/^proxy_pass\s+([^;]+);/))) {
+                site.mode = 'proxy';
+                site.target = m[1].trim();
+              } else if (/proxy_set_header\s+Upgrade\b/i.test(t)) {
+                site.websocket = true;
+              } else if (/proxy_http_version\s+1\.1|proxy_set_header\s+Connection\s+"?upgrade"?/i.test(t)) {
+                // handled by websocket toggle
+              } else {
+                locExtras.push(raw);
+              }
+              continue;
+            }
+            if (/^gzip\s+on;/.test(t)) {
+              site.compress = true;
+            } else {
+              site.extraLines.push(raw);
+            }
+          }
+          site.extraLines.push(...locExtras);
+          sites.push(site);
+        }
+        return { unsupported: false, preamble: keepPreamble.join('\n').trimEnd(), sites };
+      };
+      const main = parseNginxActive(activeText, !disabledChunks.length);
+      if (main.unsupported) {
         return {
           supported: false,
           reason: 'Top-level http/events config (nginx.conf) — use Raw Config mode or open a site file under sites-available/.',
@@ -199,119 +334,50 @@ export function mount(container, ctx) {
           sites: [],
         };
       }
-      const keepPreamble = [...preamble];
-      for (const ns of nonServer) keepPreamble.push(`${ns.header} {`, ...ns.body, '}');
-      const sites = [];
-      for (const blk of serverBlocks) {
-        const site = newSite({ host: '_', listen: '80', tls: 'off', extraLines: [] });
-        let inLoc = false;
-        let locDepth = 0;
-        const locExtras = [];
-        for (const raw of blk.body) {
-          const t = raw.trim();
-          if (!t) continue;
-          let m;
-          if (!inLoc && (m = t.match(/^listen\s+([^;\s]+)/))) {
-            site.listen = m[1];
-            if (/\bssl\b/.test(t)) site.tls = 'custom';
-            continue;
-          }
-          if (!inLoc && (m = t.match(/^server_name\s+([^;]+);/))) {
-            site.host = m[1].trim();
-            continue;
-          }
-          if (!inLoc && (m = t.match(/^ssl_certificate\s+([^;]+);/))) {
-            site.tls = 'custom';
-            site.cert = m[1].trim();
-            continue;
-          }
-          if (!inLoc && (m = t.match(/^ssl_certificate_key\s+([^;]+);/))) {
-            site.tls = 'custom';
-            site.key = m[1].trim();
-            continue;
-          }
-          if (!inLoc && (m = t.match(/^root\s+([^;]+);/))) {
-            site.mode = 'static';
-            site.target = m[1].trim();
-            continue;
-          }
-          if (!inLoc && (m = t.match(/^return\s+30[1278]\s+([^;]+);/))) {
-            site.mode = 'redirect';
-            site.target = m[1].trim();
-            continue;
-          }
-          if (/^location\s+\/\s*\{$/.test(t)) {
-            inLoc = true;
-            locDepth = 1;
-            continue;
-          }
-          if (inLoc) {
-            if (t.includes('{')) locDepth += 1;
-            if (t.includes('}')) {
-              locDepth -= 1;
-              if (locDepth <= 0) {
-                inLoc = false;
-                continue;
-              }
-            }
-            if ((m = t.match(/^proxy_pass\s+([^;]+);/))) {
-              site.mode = 'proxy';
-              site.target = m[1].trim();
-            } else if (/proxy_set_header\s+Upgrade\b/i.test(t)) {
-              site.websocket = true;
-            } else if (/proxy_http_version\s+1\.1|proxy_set_header\s+Connection\s+"?upgrade"?/i.test(t)) {
-              // handled by websocket toggle
-            } else {
-              locExtras.push(raw);
-            }
-            continue;
-          }
-          if (/^gzip\s+on;/.test(t)) {
-            site.compress = true;
-          } else {
-            site.extraLines.push(raw);
-          }
-        }
-        site.extraLines.push(...locExtras);
-        sites.push(site);
-      }
-      return { supported: true, preamble: keepPreamble.join('\n').trimEnd(), sites, note: '' };
+      const disabledSites = disabledChunks.flatMap((c) => parseNginxActive(c, false).sites.map((s) => ({ ...s, disabled: true })));
+      return { supported: true, preamble: main.preamble, sites: sortSitesEnabledFirst([...main.sites, ...disabledSites]), note: '' };
     }
 
     if (server === 'apache') {
-      const lines = text.replace(/\r\n/g, '\n').split('\n');
-      const preamble = [];
-      const sites = [];
-      let i = 0;
-      while (i < lines.length) {
-        const line = lines[i];
-        const open = line.trim().match(/^<VirtualHost\s+([^>]+)>/i);
-        if (open) {
-          const site = newSite({ host: 'app.example.com', listen: open[1].trim(), tls: 'off', extraLines: [] });
-          i += 1;
-          while (i < lines.length && !/^<\/VirtualHost>/i.test(lines[i].trim())) {
-            const raw = lines[i];
-            const t = raw.trim();
-            let m;
-            if ((m = t.match(/^ServerName\s+(\S+)/i))) site.host = m[1];
-            else if ((m = t.match(/^DocumentRoot\s+"?([^"]+)"?/i))) { site.mode = 'static'; site.target = m[1]; }
-            else if ((m = t.match(/^ProxyPass\s+\/\s+(\S+)/i))) { site.mode = 'proxy'; site.target = m[1]; }
-            else if (/^ProxyPassReverse\s+\//i.test(t)) { /* emitted automatically */ }
-            else if ((m = t.match(/^Redirect\s+(?:permanent|temp|30[1278])\s+\/\s+(\S+)/i))) { site.mode = 'redirect'; site.target = m[1]; }
-            else if (/^SSLEngine\s+on/i.test(t)) site.tls = 'custom';
-            else if ((m = t.match(/^SSLCertificateFile\s+(\S+)/i))) site.cert = m[1];
-            else if ((m = t.match(/^SSLCertificateKeyFile\s+(\S+)/i))) site.key = m[1];
-            else if (t) site.extraLines.push(raw);
+      const { activeText, disabledChunks } = splitDisabledBlocks(text, '#');
+      const parseApacheActive = (src) => {
+        const lines = src.replace(/\r\n/g, '\n').split('\n');
+        const preamble = [];
+        const sites = [];
+        let i = 0;
+        while (i < lines.length) {
+          const line = lines[i];
+          const open = line.trim().match(/^<VirtualHost\s+([^>]+)>/i);
+          if (open) {
+            const site = newSite({ host: 'app.example.com', listen: open[1].trim(), tls: 'off', extraLines: [] });
+            i += 1;
+            while (i < lines.length && !/^<\/VirtualHost>/i.test(lines[i].trim())) {
+              const raw = lines[i];
+              const t = raw.trim();
+              let m;
+              if ((m = t.match(/^ServerName\s+(\S+)/i))) site.host = m[1];
+              else if ((m = t.match(/^DocumentRoot\s+"?([^"]+)"?/i))) { site.mode = 'static'; site.target = m[1]; }
+              else if ((m = t.match(/^ProxyPass\s+\/\s+(\S+)/i))) { site.mode = 'proxy'; site.target = m[1]; }
+              else if (/^ProxyPassReverse\s+\//i.test(t)) { /* emitted automatically */ }
+              else if ((m = t.match(/^Redirect\s+(?:permanent|temp|30[1278])\s+\/\s+(\S+)/i))) { site.mode = 'redirect'; site.target = m[1]; }
+              else if (/^SSLEngine\s+on/i.test(t)) site.tls = 'custom';
+              else if ((m = t.match(/^SSLCertificateFile\s+(\S+)/i))) site.cert = m[1];
+              else if ((m = t.match(/^SSLCertificateKeyFile\s+(\S+)/i))) site.key = m[1];
+              else if (t) site.extraLines.push(raw);
+              i += 1;
+            }
+            sites.push(site);
+            i += 1;
+          } else {
+            preamble.push(line);
             i += 1;
           }
-          sites.push(site);
-          i += 1;
-        } else {
-          preamble.push(line);
-          i += 1;
         }
-      }
-      if (!sites.length && text.trim()) {
+        return { preamble: preamble.join('\n').trimEnd(), sites };
+      };
+      const main = parseApacheActive(activeText);
+      const disabledSites = disabledChunks.flatMap((c) => parseApacheActive(c).sites.map((s) => ({ ...s, disabled: true })));
+      if (!main.sites.length && !disabledSites.length && text.trim()) {
         return {
           supported: false,
           reason: 'No <VirtualHost> blocks found — edit directly in Raw Config mode.',
@@ -319,7 +385,7 @@ export function mount(container, ctx) {
           sites: [],
         };
       }
-      return { supported: true, preamble: preamble.join('\n').trimEnd(), sites, note: '' };
+      return { supported: true, preamble: main.preamble, sites: sortSitesEnabledFirst([...main.sites, ...disabledSites]), note: '' };
     }
 
     return { supported: false, reason: 'Raw config mode.', preamble: text, sites: [] };
@@ -330,85 +396,95 @@ export function mount(container, ctx) {
     if (model.preamble && model.preamble.trim()) {
       out.push(model.preamble.trimEnd(), '');
     }
-    for (const s of model.sites || []) {
+    const commentPrefix = server === 'ferron' || server === 'caddy' ? '//' : '#';
+    const ordered = sortSitesEnabledFirst(model.sites || []);
+    for (const s of ordered) {
       const host = (s.host || 'app.example.com').trim();
       const target = (s.target || '').trim();
+      const lines = [];
       if (server === 'ferron') {
-        out.push(`${host} {`);
-        if (s.mode === 'proxy') out.push(`  proxy "${target || 'http://127.0.0.1:8080'}"`);
-        else if (s.mode === 'static') out.push(`  root "${target || '/var/www/html'}"`);
-        else if (s.mode === 'redirect') out.push(`  redirect "${target || 'https://example.com'}"`);
-        if (s.tls === 'off') out.push('  tls false');
-        else if (s.tls === 'custom' && s.cert && s.key) out.push(`  tls "${s.cert.trim()}" "${s.key.trim()}"`);
-        if (s.compress) out.push('  compressed true');
-        if (s.websocket) out.push('  proxy_ws true');
+        lines.push(`${host} {`);
+        if (s.mode === 'proxy') lines.push(`  proxy "${target || 'http://127.0.0.1:8080'}"`);
+        else if (s.mode === 'static') lines.push(`  root "${target || '/var/www/html'}"`);
+        else if (s.mode === 'redirect') lines.push(`  redirect "${target || 'https://example.com'}"`);
+        if (s.tls === 'off') lines.push('  tls false');
+        else if (s.tls === 'custom' && s.cert && s.key) lines.push(`  tls "${s.cert.trim()}" "${s.key.trim()}"`);
+        if (s.compress) lines.push('  compressed true');
+        if (s.websocket) lines.push('  proxy_ws true');
         for (const extra of s.extraLines || []) {
-          if (extra.trim()) out.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
+          if (extra.trim()) lines.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
         }
-        out.push('}', '');
+        lines.push('}');
       } else if (server === 'caddy') {
-        out.push(`${host} {`);
-        if (s.mode === 'proxy') out.push(`  reverse_proxy ${target || '127.0.0.1:8080'}`);
+        lines.push(`${host} {`);
+        if (s.mode === 'proxy') lines.push(`  reverse_proxy ${target || '127.0.0.1:8080'}`);
         else if (s.mode === 'static') {
-          out.push(`  root * ${target || '/var/www/html'}`);
-          out.push('  file_server');
-        } else if (s.mode === 'redirect') out.push(`  redir ${target || 'https://example.com'} permanent`);
-        if (s.tls === 'off') out.push('  tls internal');
-        else if (s.tls === 'custom' && s.cert && s.key) out.push(`  tls ${s.cert.trim()} ${s.key.trim()}`);
-        if (s.compress) out.push('  encode gzip zstd');
+          lines.push(`  root * ${target || '/var/www/html'}`);
+          lines.push('  file_server');
+        } else if (s.mode === 'redirect') lines.push(`  redir ${target || 'https://example.com'} permanent`);
+        if (s.tls === 'off') lines.push('  tls internal');
+        else if (s.tls === 'custom' && s.cert && s.key) lines.push(`  tls ${s.cert.trim()} ${s.key.trim()}`);
+        if (s.compress) lines.push('  encode gzip zstd');
         for (const extra of s.extraLines || []) {
-          if (extra.trim()) out.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
+          if (extra.trim()) lines.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
         }
-        out.push('}', '');
+        lines.push('}');
       } else if (server === 'nginx') {
         const listen = (s.listen || (s.tls === 'custom' ? '443' : '80')).trim();
-        out.push('server {');
-        out.push(`  listen ${listen}${s.tls === 'custom' && !/\bssl\b/.test(listen) ? ' ssl' : ''};`);
-        out.push(`  server_name ${host};`);
+        lines.push('server {');
+        lines.push(`  listen ${listen}${s.tls === 'custom' && !/\bssl\b/.test(listen) ? ' ssl' : ''};`);
+        lines.push(`  server_name ${host};`);
         if (s.tls === 'custom' && s.cert && s.key) {
-          out.push(`  ssl_certificate ${s.cert.trim()};`);
-          out.push(`  ssl_certificate_key ${s.key.trim()};`);
+          lines.push(`  ssl_certificate ${s.cert.trim()};`);
+          lines.push(`  ssl_certificate_key ${s.key.trim()};`);
         }
-        if (s.compress) out.push('  gzip on;');
+        if (s.compress) lines.push('  gzip on;');
         if (s.mode === 'proxy') {
-          out.push('  location / {');
-          out.push(`    proxy_pass ${target || 'http://127.0.0.1:8080'};`);
+          lines.push('  location / {');
+          lines.push(`    proxy_pass ${target || 'http://127.0.0.1:8080'};`);
           if (s.websocket) {
-            out.push('    proxy_http_version 1.1;');
-            out.push('    proxy_set_header Upgrade $http_upgrade;');
-            out.push('    proxy_set_header Connection "upgrade";');
+            lines.push('    proxy_http_version 1.1;');
+            lines.push('    proxy_set_header Upgrade $http_upgrade;');
+            lines.push('    proxy_set_header Connection "upgrade";');
           }
-          out.push('  }');
+          lines.push('  }');
         } else if (s.mode === 'static') {
-          out.push(`  root ${target || '/var/www/html'};`);
+          lines.push(`  root ${target || '/var/www/html'};`);
         } else if (s.mode === 'redirect') {
-          out.push(`  return 301 ${target || 'https://example.com'};`);
+          lines.push(`  return 301 ${target || 'https://example.com'};`);
         }
         for (const extra of s.extraLines || []) {
-          if (extra.trim()) out.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
+          if (extra.trim()) lines.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
         }
-        out.push('}', '');
+        lines.push('}');
       } else if (server === 'apache') {
         const bind = (s.listen || (s.tls === 'custom' ? '*:443' : '*:80')).trim();
-        out.push(`<VirtualHost ${bind}>`);
-        out.push(`  ServerName ${host}`);
+        lines.push(`<VirtualHost ${bind}>`);
+        lines.push(`  ServerName ${host}`);
         if (s.tls === 'custom' && s.cert && s.key) {
-          out.push('  SSLEngine on');
-          out.push(`  SSLCertificateFile ${s.cert.trim()}`);
-          out.push(`  SSLCertificateKeyFile ${s.key.trim()}`);
+          lines.push('  SSLEngine on');
+          lines.push(`  SSLCertificateFile ${s.cert.trim()}`);
+          lines.push(`  SSLCertificateKeyFile ${s.key.trim()}`);
         }
         if (s.mode === 'proxy') {
-          out.push(`  ProxyPass / ${target || 'http://127.0.0.1:8080'}/`);
-          out.push(`  ProxyPassReverse / ${target || 'http://127.0.0.1:8080'}/`);
+          lines.push(`  ProxyPass / ${target || 'http://127.0.0.1:8080'}/`);
+          lines.push(`  ProxyPassReverse / ${target || 'http://127.0.0.1:8080'}/`);
         } else if (s.mode === 'static') {
-          out.push(`  DocumentRoot "${target || '/var/www/html'}"`);
+          lines.push(`  DocumentRoot "${target || '/var/www/html'}"`);
         } else if (s.mode === 'redirect') {
-          out.push(`  Redirect permanent / ${target || 'https://example.com'}`);
+          lines.push(`  Redirect permanent / ${target || 'https://example.com'}`);
         }
         for (const extra of s.extraLines || []) {
-          if (extra.trim()) out.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
+          if (extra.trim()) lines.push(extra.startsWith(' ') ? extra : `  ${extra.trim()}`);
         }
-        out.push('</VirtualHost>', '');
+        lines.push('</VirtualHost>');
+      }
+      if (s.disabled) {
+        out.push(`${commentPrefix} [ferrohelm:disabled]`);
+        for (const l of lines) out.push(`${commentPrefix} ${l}`);
+        out.push('');
+      } else {
+        out.push(...lines, '');
       }
     }
     return out.join('\n').trimEnd() + '\n';
@@ -449,10 +525,14 @@ export function mount(container, ctx) {
         ? `<div style="padding:18px;text-align:center;color:var(--text-muted);border:1px dashed var(--border);border-radius:6px;font-size:12.5px;">No sites defined yet. Click <strong>+ Reverse Proxy</strong> or <strong>+ Static Site</strong> to add one.</div>`
         : `<div style="display:flex;flex-direction:column;gap:10px;">
             ${m.sites.map((s, idx) => `
-              <div style="background:var(--surface-elev);border:1px solid var(--border);border-radius:6px;padding:12px;">
+              <div style="background:var(--surface-elev);border:1px ${s.disabled ? 'dashed' : 'solid'} var(--border);border-radius:6px;padding:12px;${s.disabled ? 'opacity:0.55;filter:grayscale(0.5);' : ''}">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
-                  <strong class="mono" style="font-size:13px;">${esc(s.host || `Site ${idx + 1}`)}</strong>
-                  <div style="display:flex;gap:6px;align-items:center;">
+                  <strong class="mono" style="font-size:13px;${s.disabled ? 'text-decoration:line-through;' : ''}">${esc(s.host || `Site ${idx + 1}`)}</strong>
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--text-muted);cursor:pointer;" title="Comment out this site block and move it to the bottom">
+                      <input type="checkbox" data-chk="disabled" data-idx="${idx}" ${s.disabled ? 'checked' : ''} /> Disable
+                    </label>
+                    ${s.disabled ? '<span class="badge">disabled</span>' : ''}
                     <span class="badge accent">${esc(s.mode)}</span>
                     ${editor.confirmDeleteIdx === idx
                       ? `<button class="btn danger sm" data-del-confirm="${idx}">Confirm Remove</button><button class="btn sm" data-del-cancel>Cancel</button>`
@@ -639,7 +719,14 @@ export function mount(container, ctx) {
       el.addEventListener('change', () => {
         if (!editor?.model?.sites?.[idx]) return;
         editor.model.sites[idx][key] = el.checked;
-        updatePreview();
+        if (key === 'disabled') {
+          editor.model.sites = sortSitesEnabledFirst(editor.model.sites);
+          editor.confirmDeleteIdx = -1;
+          syncRawFromVisual();
+          render();
+        } else {
+          updatePreview();
+        }
       });
     });
     container.querySelectorAll('[data-add-site]').forEach((btn) => {
@@ -647,7 +734,10 @@ export function mount(container, ctx) {
         if (!editor?.model?.sites) return;
         const mode = btn.dataset.addSite;
         const target = mode === 'proxy' ? 'http://127.0.0.1:8080' : mode === 'static' ? '/var/www/html' : 'https://example.com';
-        editor.model.sites.push(newSite({ mode, target, tls: editor.server === 'ferron' || editor.server === 'caddy' ? 'auto' : 'off' }));
+        editor.model.sites = sortSitesEnabledFirst([
+          ...editor.model.sites,
+          newSite({ mode, target, tls: editor.server === 'ferron' || editor.server === 'caddy' ? 'auto' : 'off' }),
+        ]);
         syncRawFromVisual();
         render();
       });

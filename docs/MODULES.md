@@ -42,7 +42,9 @@ Compiled as standalone static micro-binaries (`ferrohelm-mod-<id>`) + lazy-loade
 | ID | Platforms | Key Capabilities | Scope |
 |---|---|---|---|
 | `services` | Linux, Windows | `IpcDbus` / `SysPrivileged` | `systemd` units & timers + drop-in/unit file editor w/ `systemd-analyze verify` rollback \| Windows SCM services |
-| `storage` | Linux, Windows | `SysPrivileged`, `FsRead`, `FsWrite` | Disks, unmounted partitions (`lsblk`), mounts/`fstab`/`autofs`, LVM/Btrfs/ZFS, SMART \| Disk Management |
+| `storage` | Linux, Windows | `SysPrivileged`, `FsRead`, `FsWrite` | Disks, SMART/NVMe health scores & attributes, GParted-style partition bars, mount/unmount/`fstab`, label, create/format/delete (Admin + type-to-confirm) \| Disk Management |
+| `disk-usage` | Linux, Windows | `FsRead` | WizTree-style disk space analyzer with single-pass squarified treemap, top 50 largest files, and extension breakdown (read-only) |
+| `gpio` | Linux | `SysPrivileged`, `FsWrite` | SBC GPIO control (persistent latching, pulse, labels, Orange Pi Zero 2W & Pi pinouts), hardware PWM, edge watch, I2C scanner, and thermal fan rules |
 | `network` | Linux, Windows | `SysPrivileged`, `NetOutbound` | NICs (link speed, duplex, MAC, MTU, manufacturer, driver, RX/TX), routes, upstream `resolvectl` DNS, Wake-on-LAN |
 | `firewall` | Linux, Windows | `SysPrivileged` | Interactive `ufw` rules, default policies, Fail2ban jails, raw `nftables`, click-rule port → process inspector \| Windows Firewall |
 | `users` | Linux, Windows | `SysPrivileged` | Local users, groups, SSH `authorized_keys`, `sudoers` \| Local Users/Groups |
